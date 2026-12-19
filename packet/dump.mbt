@@ -4,7 +4,8 @@
 ///|
 /// A multi-line description of the packet for debugging and the command-line
 /// tool: a heading, the octets in lower-case hexadecimal with eight to a line,
-/// then one line per header field. The last line ends with a newline.
+/// then one line per header field. Lines are separated by newlines and none
+/// follows the last line, so `println(packet.dump())` prints it as it is.
 pub fn PacketRef::dump(self : PacketRef) -> String {
   let buf = StringBuilder::StringBuilder()
   let idle_text = if self.is_idle() { "idle" } else { "not idle" }
@@ -12,9 +13,10 @@ pub fn PacketRef::dump(self : PacketRef) -> String {
     "space packet, \{self.total_length()} octets, \{idle_text}\n",
   )
   dump_octets(buf, self.bytes)
+  buf.write_char('\n')
   dump_fields(buf, self.header)
   buf.write_string(
-    "  data field          \{self.data_field().length()} octets\n",
+    "\n  data field          \{self.data_field().length()} octets",
   )
   buf.to_string()
 }
@@ -26,13 +28,14 @@ pub fn PacketPrimaryHeader::dump(self : PacketPrimaryHeader) -> String {
   let buf = StringBuilder::StringBuilder()
   buf.write_string("packet primary header, \{PACKET_HEADER_LENGTH} octets\n")
   dump_octets(buf, self.encode()[:])
+  buf.write_char('\n')
   dump_fields(buf, self)
   buf.to_string()
 }
 
 ///|
 /// Writes `data` in lower-case hexadecimal, indented by two spaces, eight
-/// octets to a line.
+/// octets to a line, without a newline after the last line.
 fn dump_octets(buf : StringBuilder, data : BytesView) -> Unit {
   for i in 0..<data.length() {
     if i % 8 == 0 {
@@ -42,16 +45,14 @@ fn dump_octets(buf : StringBuilder, data : BytesView) -> Unit {
     }
     buf.write_char(hex_digit(data[i].to_int() >> 4))
     buf.write_char(hex_digit(data[i].to_int() & 0xF))
-    if i % 8 == 7 {
+    if i % 8 == 7 && i < data.length() - 1 {
       buf.write_char('\n')
     }
-  }
-  if data.length() % 8 != 0 {
-    buf.write_char('\n')
   }
 }
 
 ///|
+/// Writes one line per header field, without a newline after the last line.
 fn dump_fields(buf : StringBuilder, header : PacketPrimaryHeader) -> Unit {
   let secondary = if header.secondary_header_flag {
     "present"
@@ -67,7 +68,7 @@ fn dump_fields(buf : StringBuilder, header : PacketPrimaryHeader) -> Unit {
   buf.write_string("  sequence flags      \{header.sequence_flags}\n")
   buf.write_string("  sequence count      \{header.sequence_count}\n")
   buf.write_string("  data length         \{header.data_length}\n")
-  buf.write_string("  packet length       \{header.total_length()}\n")
+  buf.write_string("  packet length       \{header.total_length()}")
 }
 
 ///|

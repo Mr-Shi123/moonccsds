@@ -27,8 +27,10 @@ test "dump lists the octets and the header fields of a packet" {
     #|  data length         9
     #|  packet length       16
     #|  data field          10 octets
-  // A `#|` literal has no newline after its last line; `dump` ends with one.
-  assert_eq(packet.dump(), expected + "\n")
+  // A `#|` literal has no newline after its last line, and neither does `dump`,
+  // so that `println` adds exactly one.
+  assert_eq(packet.dump(), expected)
+  assert_false(packet.dump().has_suffix("\n"))
 }
 
 ///|
@@ -45,7 +47,7 @@ test "dump of a header shows its six octets" {
     #|  sequence count      0
     #|  data length         0
     #|  packet length       7
-  assert_eq(header.dump(), expected + "\n")
+  assert_eq(header.dump(), expected)
 }
 
 ///|
@@ -70,5 +72,5 @@ test "dump marks an idle packet and breaks the octets by eight" {
     #|  data length         10
     #|  packet length       17
     #|  data field          11 octets
-  assert_eq(packet.dump(), expected + "\n")
+  assert_eq(packet.dump(), expected)
 }
