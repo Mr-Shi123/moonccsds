@@ -1,0 +1,9 @@
+/_build/
+/target/
+/.mooncakes/
+/.moonagent/
+/.idea/
+/.vscode/
+.DS_Store
+Thumbs.db
+__pycache__/

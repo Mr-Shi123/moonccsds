@@ -1,0 +1,15 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "Mr-Shi123/moonccsds"
+
+// Values
+pub fn bits16(UInt16, Int32, Int32) -> Int32
+
+pub fn read_u16_be(BytesView, Int32) -> UInt16?
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits
