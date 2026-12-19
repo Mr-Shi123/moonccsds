@@ -36,7 +36,10 @@ const REPEATS_BEFORE_RESYNC : Int32 = 2
 /// The count is a 14-bit counter that wraps from 16383 to 0, so distances are
 /// taken modulo 16384. Each packet is reported as one `SequenceEvent`. The
 /// tracker remembers which counts it has received, up to `max_gap` behind the
-/// newest one, which is how it tells a late packet from a repeated one.
+/// newest one, which is how it tells a late packet from a repeated one. Two or
+/// more already received counts in a row, each one higher than the last, are
+/// taken as a restarted counter and reported as `Resync`; a run of repeated
+/// packets re-sent in order looks the same and is reported that way too.
 pub struct SequenceTracker {
   /// Largest forward distance, in counts, that is reported as a gap.
   max_gap : Int32

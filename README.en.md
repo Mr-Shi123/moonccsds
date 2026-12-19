@@ -103,7 +103,7 @@ for count in [5, 7, 6, 8] {
 8: in order
 ```
 
-There are six events. `InOrder` and `Wrapped` (across the step from 16383 to 0) mean the stream is fine. `Gap` means the count jumped ahead by at most `max_gap` (2048 by default) and says how many packets were lost. `Duplicate` is a count that was received before; `OutOfOrder` is a packet that arrived late, after it had been reported lost. Everything else is `Resync`, for example because the sender reset its counter: the tracker then follows the new count. Late and repeated packets leave the reference untouched.
+There are six events. `InOrder` and `Wrapped` (across the step from 16383 to 0) mean the stream is fine. `Gap` means the count jumped ahead by at most `max_gap` (2048 by default) and says how many packets were lost. `Duplicate` is a count that was received before; `OutOfOrder` is a packet that arrived late, after it had been reported lost. Everything else is `Resync`, for example because the sender reset its counter: the tracker then follows the new count. Already received counts that come again, two or more in a row and rising, are taken as a reset too, so repeated packets re-sent in order are reported as `Resync`. Late and repeated packets leave the reference untouched.
 
 User data that a sender split over several packets is put together again by a `SegmentReassembler`, one per APID. An unsegmented packet is passed through at once; a first segment starts a reassembly, every later segment must carry the count after the previous packet, and the last segment completes the data:
 
