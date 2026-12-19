@@ -1,23 +1,84 @@
 # moonccsds
 
+[简体中文](https://github.com/Mr-Shi123/moonccsds/blob/main/README.md) · **English**
+
 CCSDS space packets, TM transfer frames and on-board time codes in pure MoonBit: synchronize a raw byte stream, decode the telemetry frames and extract the space packets they carry. The core is pure computation with no file or network I/O and no third-party dependencies, and builds and tests on the native, wasm, wasm-gc and js backends.
 
-> **Status: under development.** Only CRC-16/CCSDS is complete; the parts marked "in progress" and "planned" below are not usable yet.
+> **Status: under development.** CRC-16/CCSDS and space packets are complete and cross-checked against a reference implementation; the parts marked "in progress" and "planned" below are not usable yet.
 
 ## Feature status
 
 | Part | Specification | Status |
 | --- | --- | --- |
 | CRC-16/CCSDS (frame error control field, FECF) | CCSDS 132.0-B-3 §4.1.6 | Implemented |
-| Space packets: primary header, packet parsing and building | CCSDS 133.0-B-2 | In progress |
+| Space packets: primary header, packet parsing and building | CCSDS 133.0-B-2 §4.1 | Implemented |
+| Packet sequence count tracking, segmentation helpers | CCSDS 133.0-B-2 §4.3 | In progress |
 | CUC and CDS time codes | CCSDS 301.0-B-4 | Planned |
 | TM transfer frames: parsing, acceptance, packet extraction | CCSDS 132.0-B-3 | Planned |
 | Byte-stream frame synchronization (ASM `1ACFFC1D`) | CCSDS 132.0-B-3, 131.0-B | Planned |
-| Command-line tool and runnable examples | — | Planned |
+| Command-line tool | — | Planned |
 
-## Usage: CRC-16/CCSDS
+## Installation
 
-Add the dependency to `moon.pkg`:
+The module is published on [mooncakes](https://mooncakes.io/):
+
+```sh
+moon add Mr-Shi123/moonccsds
+```
+
+Then import the package you need in the `moon.pkg` of your own package:
+
+```json
+import {
+  "Mr-Shi123/moonccsds/packet",
+}
+```
+
+The root package `Mr-Shi123/moonccsds` also holds two small helpers: `read_u16_be` reads a big-endian 16-bit word, and `bits16` extracts a bit field from a 16-bit word using CCSDS bit numbering (bit 0 is the most significant bit).
+
+## Usage
+
+### Space packets
+
+```moonbit
+// Build. The data length is derived from the secondary header and the user data.
+let header = @packet.PacketPrimaryHeader::new(
+  apid=0x42,
+  sequence_count=7,
+  secondary_header_flag=true,
+)
+let wire = @packet.build_packet(
+  header~,
+  secondary_header=b"\x1E\x00\x00\x30\x39\x80\x00",
+  user_data=b"\x10\x20\x30",
+)
+
+// Parse. Returns a zero-copy view and the number of octets the packet occupies.
+let (packet, consumed) = @packet.parse_packet(wire[:])
+assert_eq(consumed, 16)
+assert_eq(packet.header.apid, 0x42)
+
+// The layout of the secondary header is mission specific, so its length is
+// the caller's to supply; here it is a seven-octet CUC time code.
+let user_data = packet.user_data(secondary_header_len=7).unwrap()
+assert_eq(user_data.to_owned(), b"\x10\x20\x30")
+```
+
+By default `parse_packet` accepts packet version 0 only and packets of at most 65542 octets; both can be changed through `PacketOptions`. A packet that cannot be parsed raises `PacketError`, which is handled with `catch`:
+
+```moonbit
+try @packet.parse_packet(buffer[:]) catch {
+  err => println("bad packet: \{err}")
+} noraise {
+  (packet, _) => println("received \{packet}")
+}
+```
+
+Idle packets (APID all ones) are recognised by `is_idle()`; `0x7FE` is an ordinary APID and gets no special treatment.
+
+For debugging, `packet.dump()` returns a multi-line text: the octets in hexadecimal, then one line per header field.
+
+### CRC-16/CCSDS
 
 ```json
 import {
@@ -41,11 +102,28 @@ let frame = @crc.append_fecf(b"\x12\x32\x10\x20\x18\x00\xA5")
 assert_true(@crc.check_fecf(frame[:]))
 ```
 
-The root package `Mr-Shi123/moonccsds` also holds two small helpers: `read_u16_be` reads a big-endian 16-bit word, and `bits16` extracts a bit field from a 16-bit word using CCSDS bit numbering (bit 0 is the most significant bit).
+## Runnable example
 
-## Installation
+```sh
+moon run examples/packet_roundtrip
+```
 
-Not yet published to [mooncakes](https://mooncakes.io/).
+```text
+built  16 octets
+       0842c00700091e000030398000102030
+parsed 16 octets
+       space packet of 16 octets: pvn=0 type=telemetry secondary_header=true apid=66 flags=unsegmented sequence_count=7 data_length=9 total=16 idle=false
+data field      1e000030398000102030
+user data field 102030
+```
+
+## Tests
+
+```sh
+moon test --target all
+```
+
+39 tests pass on all four backends. The space packet codec is cross-checked against the Python reference implementation [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0: decoding and encoding of 1,000 headers, and parsing and rebuilding of 200 complete packets, agree byte for byte. The vectors come from `tools/gen_spacepacket_vectors.py` with a fixed random seed, so they regenerate identically.
 
 ## Development
 
