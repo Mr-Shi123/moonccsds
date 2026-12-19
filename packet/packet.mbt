@@ -76,7 +76,7 @@ pub fn PacketRef::user_data(
 /// True for an idle packet. Idle packets carry no application data and are
 /// discarded on receipt (sections 4.1.3.3.4.4 and 4.3.2.2).
 pub fn PacketRef::is_idle(self : PacketRef) -> Bool {
-  self.header.apid == APID_IDLE
+  self.header.is_idle()
 }
 
 ///|

@@ -56,6 +56,7 @@ pub struct PacketPrimaryHeader {
 pub fn PacketPrimaryHeader::decode(BytesView, offset? : Int32) -> Self raise PacketError
 pub fn PacketPrimaryHeader::encode(Self) -> Bytes
 pub fn PacketPrimaryHeader::encode_to(Self, FixedArray[Byte], offset? : Int32) -> Unit raise PacketError
+pub fn PacketPrimaryHeader::is_idle(Self) -> Bool
 pub fn PacketPrimaryHeader::new(apid~ : Int32, data_length? : Int32, sequence_count? : Int32, packet_type? : PacketType, sequence_flags? : SequenceFlags, secondary_header_flag? : Bool, version? : Int32) -> Self raise PacketError
 pub fn PacketPrimaryHeader::to_string(Self) -> String
 pub fn PacketPrimaryHeader::total_length(Self) -> Int32

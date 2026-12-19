@@ -162,6 +162,12 @@ pub fn PacketPrimaryHeader::total_length(self : PacketPrimaryHeader) -> Int32 {
 }
 
 ///|
+/// True when the APID is all ones, which identifies an idle packet (section 4.1.3.3.4.4).
+pub fn PacketPrimaryHeader::is_idle(self : PacketPrimaryHeader) -> Bool {
+  self.apid == APID_IDLE
+}
+
+///|
 /// Decodes the primary header at `offset`. The packet version number is
 /// returned as is; callers decide which versions they accept.
 pub fn PacketPrimaryHeader::decode(
