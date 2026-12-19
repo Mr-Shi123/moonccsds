@@ -7,8 +7,18 @@
 pub suberror PacketError {
   /// The buffer ends before the packet does.
   TooShort(needed~ : Int32, available~ : Int32)
+  /// The packet version number is not one of the accepted versions.
+  UnsupportedVersion(version~ : Int32)
+  /// The packet is longer than the configured maximum.
+  ExceedsMaxPacketLength(length~ : Int32, max~ : Int32)
   /// A header field does not fit its bit width.
   FieldOutOfRange(field~ : String, value~ : Int32, min~ : Int32, max~ : Int32)
+  /// The secondary header flag and the supplied data disagree.
+  SecondaryHeaderMismatch(flag~ : Bool, supplied~ : Bool)
+  /// An idle packet has its secondary header flag set or carries a secondary header.
+  InvalidIdlePacket
+  /// The packet data field would hold no octet.
+  EmptyDataField
 }
 
 ///|
@@ -21,7 +31,16 @@ fn message(err : PacketError) -> String {
   match err {
     TooShort(needed~, available~) =>
       "packet: \{available} octets available, \{needed} needed"
+    UnsupportedVersion(version~) => "packet: unsupported version \{version}"
+    ExceedsMaxPacketLength(length~, max~) =>
+      "packet: length \{length} exceeds the maximum of \{max}"
     FieldOutOfRange(field~, value~, min~, max~) =>
       "packet: \{field} is \{value}, allowed range is \{min} to \{max}"
+    SecondaryHeaderMismatch(flag~, supplied~) => {
+      let what = if supplied { "supplied" } else { "absent" }
+      "packet: secondary header flag is \{flag} but a secondary header is \{what}"
+    }
+    InvalidIdlePacket => "packet: an idle packet carries no secondary header"
+    EmptyDataField => "packet: the data field must hold at least one octet"
   }
 }

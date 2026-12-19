@@ -12,3 +12,6 @@ pub extend SequenceFlags with Show::{to_string}
 
 ///|
 pub extend PacketPrimaryHeader with Show::{to_string}
+
+///|
+pub extend PacketRef with Show::{to_string}

@@ -2,8 +2,11 @@
 /target/
 /.mooncakes/
 /.moonagent/
+/.venv/
 /.idea/
 /.vscode/
 .DS_Store
 Thumbs.db
 __pycache__/
+/cmd/**/pkg.generated.mbti
+/examples/**/pkg.generated.mbti

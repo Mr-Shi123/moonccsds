@@ -1,0 +1,6 @@
+import {
+  "Mr-Shi123/moonccsds/packet",
+  "moonbitlang/core/encoding/hex",
+}
+
+pkgtype(kind: "executable")

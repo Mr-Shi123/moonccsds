@@ -18,16 +18,31 @@ pub const PACKET_HEADER_LENGTH : Int32 = 6
 
 pub const SEQUENCE_COUNT_MODULUS : Int32 = 16384
 
+pub fn build_packet(header~ : PacketPrimaryHeader, secondary_header? : Bytes, user_data? : Bytes, options? : PacketOptions) -> Bytes raise PacketError
+
+pub fn parse_packet(BytesView, offset? : Int32, options? : PacketOptions) -> (PacketRef, Int32) raise PacketError
+
 // Errors
 #derive(Eq, @debug.Debug)
 pub suberror PacketError {
   TooShort(needed~ : Int32, available~ : Int32)
+  UnsupportedVersion(version~ : Int32)
+  ExceedsMaxPacketLength(length~ : Int32, max~ : Int32)
   FieldOutOfRange(field~ : String, value~ : Int32, min~ : Int32, max~ : Int32)
+  SecondaryHeaderMismatch(flag~ : Bool, supplied~ : Bool)
+  InvalidIdlePacket
+  EmptyDataField
 }
 pub fn PacketError::to_string(Self) -> String
 pub impl Show for PacketError
 
 // Types and methods
+pub(all) struct PacketOptions {
+  valid_versions : Array[Int32]
+  max_packet_length : Int32
+}
+pub fn PacketOptions::new(valid_versions? : Array[Int32], max_packet_length? : Int32) -> Self
+
 #derive(Eq, @debug.Debug)
 pub struct PacketPrimaryHeader {
   version : Int32
@@ -45,6 +60,19 @@ pub fn PacketPrimaryHeader::new(apid~ : Int32, data_length? : Int32, sequence_co
 pub fn PacketPrimaryHeader::to_string(Self) -> String
 pub fn PacketPrimaryHeader::total_length(Self) -> Int32
 pub impl Show for PacketPrimaryHeader
+
+pub struct PacketRef {
+  header : PacketPrimaryHeader
+  // private fields
+}
+pub fn PacketRef::as_bytes(Self) -> BytesView
+pub fn PacketRef::data_field(Self) -> BytesView
+pub fn PacketRef::is_idle(Self) -> Bool
+pub fn PacketRef::to_bytes(Self) -> Bytes
+pub fn PacketRef::to_string(Self) -> String
+pub fn PacketRef::total_length(Self) -> Int32
+pub fn PacketRef::user_data(Self, secondary_header_len? : Int32) -> BytesView?
+pub impl Show for PacketRef
 
 #derive(Eq, @debug.Debug)
 pub(all) enum PacketType {
