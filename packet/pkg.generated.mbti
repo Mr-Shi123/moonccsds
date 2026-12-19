@@ -8,6 +8,10 @@ import {
 // Values
 pub const APID_IDLE : Int32 = 0x7FF
 
+pub const DEFAULT_MAX_GAP : Int32 = 2048
+
+pub const DEFAULT_REASSEMBLY_BUFFER_LIMIT : Int32 = 1048576
+
 pub const MAX_APID : Int32 = 0x7FE
 
 pub const MAX_PACKET_DATA_LENGTH : Int32 = 65536
@@ -37,6 +41,16 @@ pub fn PacketError::to_string(Self) -> String
 pub impl Show for PacketError
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum AbortReason {
+  NoFirstSegment
+  OverlappingFirst
+  SequenceGap(expected~ : Int32, got~ : Int32)
+  BufferLimitReached(limit~ : Int32)
+}
+pub fn AbortReason::to_string(Self) -> String
+pub impl Show for AbortReason
+
 pub(all) struct PacketOptions {
   valid_versions : Array[Int32]
   max_packet_length : Int32
@@ -88,6 +102,48 @@ pub fn PacketType::to_string(Self) -> String
 pub impl Show for PacketType
 
 #derive(Eq, @debug.Debug)
+pub(all) enum ReassemblyEvent {
+  Completed(Bytes)
+  ReassemblyAborted(AbortReason)
+}
+pub fn ReassemblyEvent::to_string(Self) -> String
+pub impl Show for ReassemblyEvent
+
+type ReassemblyState
+
+pub struct SegmentReassembler {
+  max_buffer : Int32
+  // private fields
+}
+pub fn SegmentReassembler::abort(Self) -> Unit
+pub fn SegmentReassembler::buffered_length(Self) -> Int32
+pub fn SegmentReassembler::is_reassembling(Self) -> Bool
+pub fn SegmentReassembler::new(max_buffer? : Int32) -> Self raise PacketError
+pub fn SegmentReassembler::observe(Self, flags~ : SequenceFlags, sequence_count~ : Int32, data~ : BytesView) -> Array[ReassemblyEvent]
+
+pub struct SequenceCounter {
+  // private fields
+}
+pub fn SequenceCounter::current(Self) -> Int32
+pub fn SequenceCounter::new(value? : Int32) -> Self raise PacketError
+pub fn SequenceCounter::next(Self) -> Int32
+pub fn SequenceCounter::set(Self, value~ : Int32) -> Unit raise PacketError
+pub fn SequenceCounter::to_string(Self) -> String
+pub impl Show for SequenceCounter
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SequenceEvent {
+  InOrder
+  Wrapped
+  Gap(expected~ : Int32, got~ : Int32, lost~ : Int32)
+  Duplicate
+  OutOfOrder
+  Resync
+}
+pub fn SequenceEvent::to_string(Self) -> String
+pub impl Show for SequenceEvent
+
+#derive(Eq, @debug.Debug)
 pub(all) enum SequenceFlags {
   Continuation
   First
@@ -98,6 +154,17 @@ pub fn SequenceFlags::from_bits(Int32) -> Self
 pub fn SequenceFlags::to_bits(Self) -> Int32
 pub fn SequenceFlags::to_string(Self) -> String
 pub impl Show for SequenceFlags
+
+type SequenceState
+
+pub struct SequenceTracker {
+  max_gap : Int32
+  // private fields
+}
+pub fn SequenceTracker::last(Self) -> Int32
+pub fn SequenceTracker::new(max_gap? : Int32) -> Self raise PacketError
+pub fn SequenceTracker::observe(Self, Int32) -> SequenceEvent
+pub fn SequenceTracker::reset(Self) -> Unit
 
 // Type aliases
 

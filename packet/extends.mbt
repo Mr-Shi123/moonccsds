@@ -15,3 +15,15 @@ pub extend PacketPrimaryHeader with Show::{to_string}
 
 ///|
 pub extend PacketRef with Show::{to_string}
+
+///|
+pub extend SequenceEvent with Show::{to_string}
+
+///|
+pub extend SequenceCounter with Show::{to_string}
+
+///|
+pub extend AbortReason with Show::{to_string}
+
+///|
+pub extend ReassemblyEvent with Show::{to_string}
