@@ -4,7 +4,7 @@
 
 CCSDS space packets, TM transfer frames and on-board time codes in pure MoonBit: synchronize a raw byte stream, decode the telemetry frames and extract the space packets they carry. The core is pure computation with no file or network I/O and no third-party dependencies, and builds and tests on the native, wasm, wasm-gc and js backends.
 
-> **Status: under development.** CRC-16/CCSDS and space packets are complete and cross-checked against a reference implementation; the parts marked "in progress" and "planned" below are not usable yet.
+> **Status: under development.** CRC-16/CCSDS, space packets, and sequence count tracking, segment reassembly and routing of packets are complete and cross-checked against a reference implementation; the parts marked "planned" below are not usable yet. Everything implemented is on the `main` branch of the repository; version 0.1.0 on mooncakes holds CRC-16 and space packets only, the rest follows with the next release.
 
 ## Feature status
 
@@ -12,7 +12,7 @@ CCSDS space packets, TM transfer frames and on-board time codes in pure MoonBit:
 | --- | --- | --- |
 | CRC-16/CCSDS (frame error control field, FECF) | CCSDS 132.0-B-3 §4.1.6 | Implemented |
 | Space packets: primary header, packet parsing and building | CCSDS 133.0-B-2 §4.1 | Implemented |
-| Packet sequence count tracking, segmentation helpers | CCSDS 133.0-B-2 §4.3 | In progress |
+| Packet sequence count tracking, segment reassembly, routing by APID | CCSDS 133.0-B-2 §4.3 | Implemented |
 | CUC and CDS time codes | CCSDS 301.0-B-4 | Planned |
 | TM transfer frames: parsing, acceptance, packet extraction | CCSDS 132.0-B-3 | Planned |
 | Byte-stream frame synchronization (ASM `1ACFFC1D`) | CCSDS 132.0-B-3, 131.0-B | Planned |
@@ -78,6 +78,85 @@ Idle packets (APID all ones) are recognised by `is_idle()`; `0x7FE` is an ordina
 
 For debugging, `packet.dump()` returns a multi-line text: the octets in hexadecimal, then one line per header field.
 
+### Sequence counts, segment reassembly and routing by APID
+
+The packet sequence count of an APID runs modulo 16384. A sender takes its counts from a `SequenceCounter`; a receiver keeps one `SequenceTracker` per APID and asks it about each packet:
+
+```moonbit
+let counter = @packet.SequenceCounter::new()
+let outbound = @packet.PacketPrimaryHeader::new(
+  apid=0x42,
+  sequence_count=counter.next(),
+)
+assert_eq(outbound.sequence_count, 0)
+
+let tracker = @packet.SequenceTracker::new()
+for count in [5, 7, 6, 8] {
+  println("\{count}: \{tracker.observe(count)}")
+}
+```
+
+```text
+5: in order
+7: gap: expected 6, got 7, 1 lost
+6: out of order
+8: in order
+```
+
+There are six events. `InOrder` and `Wrapped` (across the step from 16383 to 0) mean the stream is fine. `Gap` means the count jumped ahead by at most `max_gap` (2048 by default) and says how many packets were lost. `Duplicate` is a count that was received before; `OutOfOrder` is a packet that arrived late, after it had been reported lost. Everything else is `Resync`, for example because the sender reset its counter: the tracker then follows the new count. Late and repeated packets leave the reference untouched.
+
+User data that a sender split over several packets is put together again by a `SegmentReassembler`, one per APID. An unsegmented packet is passed through at once; a first segment starts a reassembly, every later segment must carry the count after the previous packet, and the last segment completes the data:
+
+```moonbit
+let reassembler = @packet.SegmentReassembler::new()
+ignore(
+  reassembler.observe(
+    flags=@packet.SequenceFlags::First,
+    sequence_count=10,
+    data=b"ab"[:],
+  ),
+)
+for event in reassembler.observe(
+  flags=@packet.SequenceFlags::Last,
+  sequence_count=11,
+  data=b"cd"[:],
+) {
+  println(event)
+}
+```
+
+```text
+completed: user data of length 4
+```
+
+When a segment is missing, when there is no first segment, when a new first segment interrupts, or when the data outgrows the buffer limit (1 MiB by default), the partial data is dropped and the reason reported; a unit with a segment missing is never put together.
+
+`PacketRouter` hands each packet to the handler of its APID. The length of the secondary header is given when the APID is registered, so the handler receives the user data; packets of an unregistered APID go to the default handler, and are dropped when there is none:
+
+```moonbit
+let routed = @packet.build_packet(
+  header=@packet.PacketPrimaryHeader::new(
+    apid=0x42,
+    secondary_header_flag=true,
+  ),
+  secondary_header=b"\x1E\x00\x00\x30\x39\x80\x00",
+  user_data=b"\x10\x20\x30",
+)
+let (incoming, _) = @packet.parse_packet(routed[:])
+let router = @packet.PacketRouter::new()
+router.on_apid(
+  apid=0x42,
+  secondary_header_len=7,
+  handler=(parsed, user_data) =>
+    println("apid \{parsed.header.apid}: \{user_data.length()} octets"),
+)
+assert_true(router.route(packet=incoming))
+```
+
+```text
+apid 66: 3 octets
+```
+
 ### CRC-16/CCSDS
 
 ```json
@@ -123,7 +202,7 @@ user data field 102030
 moon test --target all
 ```
 
-39 tests pass on all four backends. The space packet codec is cross-checked against the Python reference implementation [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0: decoding and encoding of 1,000 headers, and parsing and rebuilding of 200 complete packets, agree byte for byte. The vectors come from `tools/gen_spacepacket_vectors.py` with a fixed random seed, so they regenerate identically.
+67 tests pass on all four backends. The code is cross-checked against the Python reference implementation [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0: decoding and encoding of 1,000 space packet headers, parsing and rebuilding of 200 complete packets, and the output of the sequence counter over 100 runs (3,911 counts) all agree. There is also a property test: a random payload is cut into 1 to 12 segments, each sent as a real packet and parsed again, and put back together; 1,000 rounds all return the original payload. The vectors come from the scripts in `tools/` with a fixed random seed, so they regenerate identically.
 
 ## Development
 

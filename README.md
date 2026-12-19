@@ -4,7 +4,7 @@
 
 CCSDS 空间包、TM 遥测传输帧和星载时间码的纯 MoonBit 实现：从原始字节流中同步并解出遥测帧、提取空间包。核心代码只做纯计算，不含文件和网络 I/O，不依赖第三方库，native、wasm、wasm-gc、js 四个后端都能构建和测试。
 
-> **状态：开发中。** CRC-16/CCSDS 和空间包已经完成，并通过了与参考实现的差分测试；标为"开发中"和"计划中"的部分还不能用。
+> **状态：开发中。** CRC-16/CCSDS、空间包，以及包的序列计数跟踪、分段重组和分发已经完成，并通过了与参考实现的差分测试；标为"计划中"的部分还不能用。已实现的功能都在仓库的 `main` 分支上；mooncakes 上的 0.1.0 只含 CRC-16 和空间包，其余要等下一次发布。
 
 ## 功能状态
 
@@ -12,7 +12,7 @@ CCSDS 空间包、TM 遥测传输帧和星载时间码的纯 MoonBit 实现：�
 | --- | --- | --- |
 | CRC-16/CCSDS（帧差错控制域 FECF） | CCSDS 132.0-B-3 §4.1.6 | 已实现 |
 | 空间包：主头、整包解析与构造 | CCSDS 133.0-B-2 §4.1 | 已实现 |
-| 包序列计数跟踪、分段重组辅助 | CCSDS 133.0-B-2 §4.3 | 开发中 |
+| 包序列计数跟踪、分段重组、按 APID 分发 | CCSDS 133.0-B-2 §4.3 | 已实现 |
 | CUC 与 CDS 时间码 | CCSDS 301.0-B-4 | 计划中 |
 | TM 传输帧：解析、验收、拆包 | CCSDS 132.0-B-3 | 计划中 |
 | 字节流帧同步与解帧（ASM `1ACFFC1D`） | CCSDS 132.0-B-3、131.0-B | 计划中 |
@@ -77,6 +77,85 @@ try @packet.parse_packet(buffer[:]) catch {
 
 调试时可以用 `packet.dump()` 得到多行文本：先是十六进制的字节，再是逐个字段的取值。
 
+### 序列计数、分段重组与按 APID 分发
+
+每个 APID 的包序列计数模 16384 循环。发送侧用 `SequenceCounter` 取计数；接收侧每个 APID 用一个 `SequenceTracker` 判断包流是否正常：
+
+```moonbit
+let counter = @packet.SequenceCounter::new()
+let outbound = @packet.PacketPrimaryHeader::new(
+  apid=0x42,
+  sequence_count=counter.next(),
+)
+assert_eq(outbound.sequence_count, 0)
+
+let tracker = @packet.SequenceTracker::new()
+for count in [5, 7, 6, 8] {
+  println("\{count}: \{tracker.observe(count)}")
+}
+```
+
+```text
+5: in order
+7: gap: expected 6, got 7, 1 lost
+6: out of order
+8: in order
+```
+
+共有六种事件。`InOrder` 和 `Wrapped`（跨过 16383 到 0）表示正常。`Gap` 表示向前跳了最多 `max_gap` 个计数（默认 2048），并给出丢了多少。`Duplicate` 是已经收到过的计数，`OutOfOrder` 是被报过丢失之后才迟到的包。其余情况是 `Resync`，比如发送端重置了计数器，这时跟踪器改为以新计数为基准。迟到的包和重复的包不会改变基准。
+
+分段发送的数据用 `SegmentReassembler` 重组，每个 APID 一个。未分段的包直接输出；首段开始缓冲，之后每个分段的计数必须紧接上一个包，末段到达时输出完整的数据：
+
+```moonbit
+let reassembler = @packet.SegmentReassembler::new()
+ignore(
+  reassembler.observe(
+    flags=@packet.SequenceFlags::First,
+    sequence_count=10,
+    data=b"ab"[:],
+  ),
+)
+for event in reassembler.observe(
+  flags=@packet.SequenceFlags::Last,
+  sequence_count=11,
+  data=b"cd"[:],
+) {
+  println(event)
+}
+```
+
+```text
+completed: user data of length 4
+```
+
+缺了分段、没有首段、新的首段插进来，或者重组的数据超过缓冲上限（默认 1 MiB）时，缓冲会被丢弃并报告原因，缺段的数据不会拼出来。
+
+`PacketRouter` 按 APID 把包交给处理器。二级头的长度在登记时给出，处理器拿到的就是用户数据；没有登记的 APID 交给默认处理器，没有默认处理器就丢弃：
+
+```moonbit
+let routed = @packet.build_packet(
+  header=@packet.PacketPrimaryHeader::new(
+    apid=0x42,
+    secondary_header_flag=true,
+  ),
+  secondary_header=b"\x1E\x00\x00\x30\x39\x80\x00",
+  user_data=b"\x10\x20\x30",
+)
+let (incoming, _) = @packet.parse_packet(routed[:])
+let router = @packet.PacketRouter::new()
+router.on_apid(
+  apid=0x42,
+  secondary_header_len=7,
+  handler=(parsed, user_data) =>
+    println("apid \{parsed.header.apid}: \{user_data.length()} octets"),
+)
+assert_true(router.route(packet=incoming))
+```
+
+```text
+apid 66: 3 octets
+```
+
 ### CRC-16/CCSDS
 
 ```json
@@ -122,7 +201,7 @@ user data field 102030
 moon test --target all
 ```
 
-39 个测试在四个后端上都通过。空间包的编解码与 Python 参考实现 [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0 做了差分对照：1,000 组包头的解码和编码、200 个完整包的解析和重建都逐字节一致。向量由 `tools/gen_spacepacket_vectors.py` 生成，随机种子固定，所以每次生成结果相同。
+67 个测试在四个后端上都通过。与 Python 参考实现 [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0 做了差分对照：1,000 组空间包头的解码和编码、200 个完整包的解析和重建都逐字节一致，序列计数器的 100 段输出（3,911 个取值）也一致。另有性质测试：随机载荷随机切成 1 到 12 段，逐段组成真实的包再解析、重组，1,000 轮全部与原数据一致。向量由 `tools/` 下的脚本生成，随机种子固定，所以每次生成结果相同。
 
 ## 开发
 
