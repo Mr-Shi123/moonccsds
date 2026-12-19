@@ -1,0 +1,73 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "Mr-Shi123/moonccsds/packet"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub const APID_IDLE : Int32 = 0x7FF
+
+pub const MAX_APID : Int32 = 0x7FE
+
+pub const MAX_PACKET_DATA_LENGTH : Int32 = 65536
+
+pub const MAX_PACKET_LENGTH : Int32 = 65542
+
+pub const PACKET_HEADER_LENGTH : Int32 = 6
+
+pub const SEQUENCE_COUNT_MODULUS : Int32 = 16384
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub suberror PacketError {
+  TooShort(needed~ : Int32, available~ : Int32)
+  FieldOutOfRange(field~ : String, value~ : Int32, min~ : Int32, max~ : Int32)
+}
+pub fn PacketError::to_string(Self) -> String
+pub impl Show for PacketError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub struct PacketPrimaryHeader {
+  version : Int32
+  packet_type : PacketType
+  secondary_header_flag : Bool
+  apid : Int32
+  sequence_flags : SequenceFlags
+  sequence_count : Int32
+  data_length : Int32
+}
+pub fn PacketPrimaryHeader::decode(BytesView, offset? : Int32) -> Self raise PacketError
+pub fn PacketPrimaryHeader::encode(Self) -> Bytes
+pub fn PacketPrimaryHeader::encode_to(Self, FixedArray[Byte], offset? : Int32) -> Unit raise PacketError
+pub fn PacketPrimaryHeader::new(apid~ : Int32, data_length? : Int32, sequence_count? : Int32, packet_type? : PacketType, sequence_flags? : SequenceFlags, secondary_header_flag? : Bool, version? : Int32) -> Self raise PacketError
+pub fn PacketPrimaryHeader::to_string(Self) -> String
+pub fn PacketPrimaryHeader::total_length(Self) -> Int32
+pub impl Show for PacketPrimaryHeader
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PacketType {
+  Telemetry
+  Telecommand
+}
+pub fn PacketType::from_bit(Int32) -> Self
+pub fn PacketType::to_bit(Self) -> Int32
+pub fn PacketType::to_string(Self) -> String
+pub impl Show for PacketType
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SequenceFlags {
+  Continuation
+  First
+  Last
+  Unsegmented
+}
+pub fn SequenceFlags::from_bits(Int32) -> Self
+pub fn SequenceFlags::to_bits(Self) -> Int32
+pub fn SequenceFlags::to_string(Self) -> String
+pub impl Show for SequenceFlags
+
+// Type aliases
+
+// Traits
