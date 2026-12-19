@@ -1,0 +1,26 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "Mr-Shi123/moonccsds/crc"
+
+// Values
+pub const CRC16_CCSDS_INIT : UInt16 = 0xFFFF
+
+pub const CRC16_CCSDS_POLYNOMIAL : UInt16 = 0x1021
+
+pub fn append_fecf(Bytes) -> Bytes
+
+pub fn check_fecf(BytesView) -> Bool
+
+pub fn crc16_ccsds(BytesView) -> UInt16
+
+// Errors
+
+// Types and methods
+type Crc16Ccsds
+pub fn Crc16Ccsds::finalize(Self) -> UInt16
+pub fn Crc16Ccsds::new() -> Self
+pub fn Crc16Ccsds::reset(Self) -> Unit
+pub fn Crc16Ccsds::update(Self, BytesView) -> Unit
+
+// Type aliases
+
+// Traits
