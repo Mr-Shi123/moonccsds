@@ -27,7 +27,8 @@ fn main {
   println("parsed \{consumed} octets")
   println("       \{packet}")
   println("data field      \{@hex.encode(packet.data_field())}")
-  // The secondary header is mission specific; here it is six octets long.
-  let user_data = packet.user_data(secondary_header_len=6).unwrap()
+  // The secondary header is mission specific; here it is a seven-octet CUC
+  // time code, so the user data starts after seven octets.
+  let user_data = packet.user_data(secondary_header_len=7).unwrap()
   println("user data field \{@hex.encode(user_data)}")
 }
