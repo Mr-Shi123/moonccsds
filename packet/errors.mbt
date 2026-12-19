@@ -19,6 +19,9 @@ pub suberror PacketError {
   InvalidIdlePacket
   /// The packet data field would hold no octet.
   EmptyDataField
+  /// The secondary header length registered for the APID is longer than the
+  /// data field of the packet.
+  SecondaryHeaderTooLong(secondary_header_len~ : Int32, data_length~ : Int32)
 }
 
 ///|
@@ -42,5 +45,7 @@ fn message(err : PacketError) -> String {
     }
     InvalidIdlePacket => "packet: an idle packet carries no secondary header"
     EmptyDataField => "packet: the data field must hold at least one octet"
+    SecondaryHeaderTooLong(secondary_header_len~, data_length~) =>
+      "packet: the secondary header of \{secondary_header_len} octets does not fit in the data field of \{data_length} octets"
   }
 }

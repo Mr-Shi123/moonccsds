@@ -36,6 +36,7 @@ pub suberror PacketError {
   SecondaryHeaderMismatch(flag~ : Bool, supplied~ : Bool)
   InvalidIdlePacket
   EmptyDataField
+  SecondaryHeaderTooLong(secondary_header_len~ : Int32, data_length~ : Int32)
 }
 pub fn PacketError::to_string(Self) -> String
 pub impl Show for PacketError
@@ -91,6 +92,14 @@ pub fn PacketRef::total_length(Self) -> Int32
 pub fn PacketRef::user_data(Self, secondary_header_len? : Int32) -> BytesView?
 pub impl Show for PacketRef
 
+pub struct PacketRouter {
+  // private fields
+}
+pub fn PacketRouter::new() -> Self
+pub fn PacketRouter::on_apid(Self, apid~ : Int32, handler~ : (PacketRef, BytesView) -> Unit, secondary_header_len? : Int32) -> Unit raise PacketError
+pub fn PacketRouter::on_unregistered(Self, handler~ : (PacketRef, BytesView) -> Unit) -> Unit
+pub fn PacketRouter::route(Self, packet~ : PacketRef) -> Bool raise PacketError
+
 #derive(Eq, @debug.Debug)
 pub(all) enum PacketType {
   Telemetry
@@ -110,6 +119,8 @@ pub fn ReassemblyEvent::to_string(Self) -> String
 pub impl Show for ReassemblyEvent
 
 type ReassemblyState
+
+type Route
 
 pub struct SegmentReassembler {
   max_buffer : Int32
