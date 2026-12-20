@@ -31,4 +31,8 @@ fn main {
   // time code, so the user data starts after seven octets.
   let user_data = packet.user_data(secondary_header_len=7).unwrap()
   println("user data field \{@hex.encode(user_data)}")
+
+  // The P-field inside the time code says how to read it.
+  let (stamp, _) = @timecode.CucTime::decode(packet.data_field()[:7])
+  println("time stamp      \{stamp}")
 }

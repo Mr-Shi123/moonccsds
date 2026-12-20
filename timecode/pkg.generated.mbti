@@ -1,0 +1,144 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "Mr-Shi123/moonccsds/timecode"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub const CCSDS_EPOCH_UNIX_DAYS : Int32 = 4383
+
+pub const CCSDS_EPOCH_UNIX_MILLIS : Int64 = -378691200000
+
+pub const MAX_MS_OF_DAY : Int32 = 86399999
+
+pub const MAX_MS_OF_DAY_LEAP : Int32 = 86400999
+
+pub const MILLISECONDS_PER_DAY : Int64 = 86400000
+
+pub fn days_in_month(year~ : Int32, month~ : Int32) -> Int32 raise TimecodeError
+
+pub fn is_leap_year(Int32) -> Bool
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub suberror TimecodeError {
+  TooShort(needed~ : Int32, available~ : Int32)
+  UnknownTimeCode(id~ : Int32)
+  PreambleTooLong
+  ReservedSubmilliseconds
+  AgencyEpochRequired
+  FieldOutOfRange(field~ : String, value~ : Int32, min~ : Int32, max~ : Int32)
+  ValueTooLarge(field~ : String, value~ : UInt64, max~ : UInt64)
+  FractionalLengthMismatch(expected~ : Int32, got~ : Int32)
+  MillisecondsOfDayOutOfRange(value~ : UInt32, max~ : Int32)
+  Overflow
+  DateOutOfRange(days~ : Int64)
+}
+pub fn TimecodeError::to_string(Self) -> String
+pub impl Show for TimecodeError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct CdsLayout {
+  day_bits : Int32
+  submillisecond_segment : SubmillisecondSegment
+  epoch : TimeEpoch
+}
+pub fn CdsLayout::length(Self) -> Int32
+pub fn CdsLayout::new(day_bits? : Int32, submillisecond_segment? : SubmillisecondSegment, epoch? : TimeEpoch) -> Self raise TimecodeError
+pub fn CdsLayout::to_string(Self) -> String
+pub impl Show for CdsLayout
+
+#derive(Eq, @debug.Debug)
+pub struct CdsTime {
+  layout : CdsLayout
+  day : UInt32
+  ms_of_day : UInt32
+  submilliseconds : UInt32
+  preamble_octets : Int32
+}
+pub fn CdsTime::decode(BytesView, offset? : Int32, layout? : CdsLayout, agency_epoch_unix_millis? : Int64, max_ms_of_day? : Int32) -> (Self, Int32) raise TimecodeError
+pub fn CdsTime::encode(Self) -> Bytes
+pub fn CdsTime::encode_to(Self, FixedArray[Byte], offset? : Int32) -> Int32 raise TimecodeError
+pub fn CdsTime::length(Self) -> Int32
+pub fn CdsTime::new(layout~ : CdsLayout, day~ : UInt32, ms_of_day~ : UInt32, submilliseconds? : UInt32, max_ms_of_day? : Int32, preamble_octets? : Int32) -> Self raise TimecodeError
+pub fn CdsTime::to_civil_date(Self) -> CivilDate raise TimecodeError
+pub fn CdsTime::to_milliseconds_since_epoch(Self) -> Int64 raise TimecodeError
+pub fn CdsTime::to_nanoseconds_since_epoch(Self) -> Int64 raise TimecodeError
+pub fn CdsTime::to_parts(Self) -> (UInt32, UInt32, UInt32)
+pub fn CdsTime::to_string(Self) -> String
+pub fn CdsTime::to_unix_milliseconds(Self) -> Int64 raise TimecodeError
+pub fn CdsTime::to_unix_nanoseconds(Self) -> Int64 raise TimecodeError
+pub impl Show for CdsTime
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CivilDate {
+  year : Int32
+  month : Int32
+  day : Int32
+}
+pub fn CivilDate::from_days_since_unix_epoch(Int64) -> Self raise TimecodeError
+pub fn CivilDate::new(year~ : Int32, month~ : Int32, day~ : Int32) -> Self raise TimecodeError
+pub fn CivilDate::to_day_of_year(Self) -> Int32
+pub fn CivilDate::to_days_since_unix_epoch(Self) -> Int64
+pub fn CivilDate::to_string(Self) -> String
+pub impl Show for CivilDate
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CucLayout {
+  basic_octets : Int32
+  fractional_octets : Int32
+  epoch : TimeEpoch
+}
+pub fn CucLayout::length(Self) -> Int32
+pub fn CucLayout::new(basic_octets~ : Int32, fractional_octets? : Int32, epoch? : TimeEpoch) -> Self raise TimecodeError
+pub fn CucLayout::to_string(Self) -> String
+pub impl Show for CucLayout
+
+#derive(Eq, @debug.Debug)
+pub struct CucTime {
+  layout : CucLayout
+  basic : UInt64
+  fractional : Bytes
+  preamble_octets : Int32
+  mission_bits : Int32
+  // private fields
+}
+pub fn CucTime::decode(BytesView, offset? : Int32, layout? : CucLayout, agency_epoch_unix_millis? : Int64) -> (Self, Int32) raise TimecodeError
+pub fn CucTime::encode(Self) -> Bytes
+pub fn CucTime::encode_to(Self, FixedArray[Byte], offset? : Int32) -> Int32 raise TimecodeError
+pub fn CucTime::length(Self) -> Int32
+pub fn CucTime::new(layout~ : CucLayout, basic~ : UInt64, fractional? : Bytes, mission_bits? : Int32, preamble_octets? : Int32) -> Self raise TimecodeError
+pub fn CucTime::to_civil_date(Self, tai_minus_utc_seconds~ : Int32) -> CivilDate raise TimecodeError
+pub fn CucTime::to_milliseconds_since_epoch(Self) -> Int64 raise TimecodeError
+pub fn CucTime::to_nanoseconds_since_epoch(Self) -> Int64 raise TimecodeError
+pub fn CucTime::to_parts(Self) -> (UInt64, Bytes)
+pub fn CucTime::to_string(Self) -> String
+pub fn CucTime::to_unix_milliseconds(Self, tai_minus_utc_seconds~ : Int32) -> Int64 raise TimecodeError
+pub fn CucTime::to_unix_nanoseconds(Self, tai_minus_utc_seconds~ : Int32) -> Int64 raise TimecodeError
+pub impl Show for CucTime
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SubmillisecondSegment {
+  Absent
+  Bits16
+  Bits32
+}
+pub fn SubmillisecondSegment::bits(Self) -> Int32
+pub fn SubmillisecondSegment::octets(Self) -> Int32
+pub fn SubmillisecondSegment::to_string(Self) -> String
+pub impl Show for SubmillisecondSegment
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TimeEpoch {
+  Ccsds
+  Agency(unix_millis~ : Int64)
+}
+pub fn TimeEpoch::to_string(Self) -> String
+pub fn TimeEpoch::to_unix_millis(Self) -> Int64
+pub impl Show for TimeEpoch
+
+// Type aliases
+
+// Traits

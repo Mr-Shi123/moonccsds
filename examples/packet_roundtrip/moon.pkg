@@ -1,5 +1,6 @@
 import {
   "Mr-Shi123/moonccsds/packet",
+  "Mr-Shi123/moonccsds/timecode",
   "moonbitlang/core/encoding/hex",
 }
 
