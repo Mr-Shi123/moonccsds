@@ -4,7 +4,7 @@
 
 CCSDS space packets, TM transfer frames and on-board time codes in pure MoonBit: synchronize a raw byte stream, decode the telemetry frames and extract the space packets they carry. The core is pure computation with no file or network I/O and no third-party dependencies, and builds and tests on the native, wasm, wasm-gc and js backends.
 
-> **Status: under development.** CRC-16/CCSDS, space packets, sequence count tracking, segment reassembly and routing of packets, and the CUC, CDS and CCS time codes are complete and cross-checked against a reference implementation or an independent calculation; the parts marked "planned" below are not usable yet. Everything implemented is on the `main` branch of the repository; version 0.1.0 on mooncakes holds CRC-16 and space packets only, the rest follows with the next release.
+> **Status: under development.** CRC-16/CCSDS, space packets, sequence count tracking, segment reassembly and routing of packets, the CUC, CDS and CCS time codes, and the structure and parsing of TM transfer frames are complete and cross-checked against a reference implementation or an independent calculation; the parts marked "planned" below are not usable yet. Everything implemented is on the `main` branch of the repository; version 0.1.0 on mooncakes holds CRC-16 and space packets only, the rest follows with the next release.
 
 ## Feature status
 
@@ -14,7 +14,8 @@ CCSDS space packets, TM transfer frames and on-board time codes in pure MoonBit:
 | Space packets: primary header, packet parsing and building | CCSDS 133.0-B-2 §4.1 | Implemented |
 | Packet sequence count tracking, segment reassembly, routing by APID | CCSDS 133.0-B-2 §4.3 | Implemented |
 | CUC, CDS and CCS time codes: parsing, building, conversion | CCSDS 301.0-B-4 §3.1–§3.4, Annex A | Implemented |
-| TM transfer frames: parsing, acceptance, packet extraction | CCSDS 132.0-B-3 | Planned |
+| TM transfer frames: header, managed parameters, frame parsing and building, OID pseudo-random sequence | CCSDS 132.0-B-3 §4.1, §5.1–§5.3, Annex D | Implemented |
+| TM transfer frames: acceptance checks, count continuity, virtual channel demultiplexing, packet extraction | CCSDS 132.0-B-3 §4.3 | Planned |
 | Byte-stream frame synchronization (ASM `1ACFFC1D`) | CCSDS 132.0-B-3, 131.0-B | Planned |
 | Command-line tool | — | Planned |
 
@@ -274,6 +275,125 @@ assert_true(router.route(packet=incoming))
 apid 66: 3 octets
 ```
 
+### TM transfer frames
+
+Import the package `Mr-Shi123/moonccsds/tm` (it arrives on mooncakes with the next release as well):
+
+```json
+import {
+  "Mr-Shi123/moonccsds/tm",
+}
+```
+
+A TM transfer frame (132.0-B-3 §4.1) begins with a six-octet primary header: the transfer frame version number, the spacecraft identifier, the virtual channel identifier, the OCF flag, the master channel frame count, the virtual channel frame count, and the data field status—the secondary header flag, the synchronization flag, the packet order flag, the segment length identifier and the first header pointer. The optional transfer frame secondary header follows, then the data field, then the optional operational control field (OCF); on a physical channel with a frame error control field (FECF) the frame ends with two more octets. The frame length is a managed parameter of the physical channel, the same for every frame, so it is given up front:
+
+```moonbit
+// A frame of 11 octets: primary header, three octets of data, FECF.
+let wire = b"\x12\x32\x10\x20\x18\x00\x01\x02\x03\x21\xA4"
+let config = @tm.TmFrameConfig::new(
+  channel=@tm.TmPhysicalChannel::new(frame_length=11),
+)
+let frame = @tm.TmFrame::parse(wire[:], config~)
+assert_eq(frame.header.scid, 0x123)
+assert_eq(frame.header.vcid, 1)
+assert_eq(frame.data_field().to_owned(), b"\x01\x02\x03")
+assert_eq(frame.fecf(), Some(0x21A4))
+println(frame)
+```
+
+```text
+tm transfer frame of 11 octets: tfvn=0 scid=291 vcid=1 ocf=false mc_count=16 vc_count=32 secondary_header=false sync=false packet_order=false segment_length_id=3 fhp=0 data field 3 octets
+```
+
+`TmFrame` copies nothing: `data_field()` and the other accessors return views into the buffer, and `to_bytes()` returns a copy of its own. Pass `has_fecf=false` for a channel without a frame error control field; the default limit on the frame length is 2048, and `max_frame_length` changes it.
+
+Parsing checks the FECF: the CRC of the frame without it has to equal the field, or `CrcMismatch{expected, computed}` is raised. `check_fecf()` is the same check done the other way round: the CRC of the whole frame, field included, has to be zero.
+
+The managed parameters of a virtual channel say whether its frames always carry a secondary header and an OCF, and how long the secondary header is. Where they are not given, every frame is taken as its flags say:
+
+```moonbit
+// Every frame of virtual channel 1 carries a secondary header of six octets and an OCF.
+let of_vc_1 = @tm.TmFrameConfig::new(
+  channel=@tm.TmPhysicalChannel::new(frame_length=21),
+).with_vc(
+  vcid=1,
+  settings=@tm.TmVcSettings::new(
+    secondary_header=@tm.FieldPresence::Present,
+    secondary_header_length=6,
+    ocf=@tm.FieldPresence::Present,
+  ),
+)
+let full = @tm.TmFrame::parse(
+  b"\x12\x33\x10\x20\x98\x00\x05\x11\x22\x33\x44\x55\x61\x62\x63\x01\x20\x00\x00\xB7\x7C"[:],
+  config=of_vc_1,
+)
+let secondary = full.secondary_header().unwrap()
+assert_eq(secondary.data_field().to_owned(), b"\x11\x22\x33\x44\x55")
+assert_eq(full.data_field().to_owned(), b"\x61\x62\x63")
+// Bit 0 of the OCF is 0: a Type-1 Report, which usually holds a CLCW.
+let report = full.ocf().unwrap()
+assert_eq(report.is_type_2_report, false)
+assert_eq(report.raw().to_owned(), b"\x01\x20\x00\x00")
+```
+
+A frame that cannot be parsed raises `TmFrameError`: `TooShort` when fewer octets are available than the frame is long, `BadVersion` when the transfer frame version number is not `00`, `InvalidSecondaryHeader` when the version of the secondary header is not `00` or its length field is 0, `InconsistentSecondaryHeader` or `InconsistentFlags` when the frame disagrees with the managed parameters of its virtual channel, and `DataFieldTooSmall` when the secondary header and the trailer leave no data field. The data field holds at least one octet; the length field of the secondary header is its total length minus one, 1 to 63.
+
+In a frame that carries packets or idle data, the packet order flag is reserved as 0 and the segment length identifier is fixed at `11`. The receiving procedures of the standard do not drop a frame over them, so they are not checked by default and `header.flag_faults()` reports them; with `strict=true`, parsing refuses such a frame:
+
+```moonbit
+// Segment length identifier 01, where the standard fixes 11.
+let strict = @tm.TmFrameConfig::new(
+  channel=@tm.TmPhysicalChannel::new(frame_length=9),
+  strict=true,
+)
+try
+  @tm.TmFrame::parse(b"\x12\x32\x10\x20\x08\x00\x61\xE4\xA8"[:], config=strict)
+catch {
+  err => println(err)
+} noraise {
+  _ => println("accepted")
+}
+```
+
+```text
+tm frame: the segment length identifier is 1, although only 3 is defined for packets and idle data
+```
+
+A frame whose first header pointer is `11111111110` carries idle data only (an OID frame). `is_oid()` recognises it, and its data field is filled with the pseudo-random sequence of annex D. The sequence runs from the moment the equipment is switched on and is never restarted, so each stream of frames has its own `OidSequence`: the sender takes octets from it with `take` or `fill`, the receiver compares with `matches`, which advances only on a match:
+
+```moonbit
+let idle = @tm.TmFrame::parse(
+  b"\x12\x32\x10\x20\x1F\xFE\xFF\xFF\xFF\xFF\x6D\xB6\xD8\x61\x45\x1F\x11\xF9\xF3"[:],
+  config=@tm.TmFrameConfig::new(
+    channel=@tm.TmPhysicalChannel::new(frame_length=19),
+  ),
+)
+assert_true(idle.is_oid())
+let sequence = @tm.OidSequence::new()
+assert_true(sequence.matches(idle.data_field()))
+assert_eq(sequence.take(4), b"\xF1\x97\x16\x72")
+```
+
+A sender assembles a frame with `build_tm_frame`: it takes the primary header, the data field and the optional secondary header and OCF, checks them against the managed parameters and appends the FECF. The data field has to fill the frame exactly:
+
+```moonbit
+let built = @tm.build_tm_frame(
+  header=@tm.TmFrameHeader::new(
+    scid=0x123,
+    vcid=1,
+    master_channel_frame_count=0x10,
+    vc_frame_count=0x20,
+  ),
+  data_field=b"\x01\x02\x03",
+  config=@tm.TmFrameConfig::new(
+    channel=@tm.TmPhysicalChannel::new(frame_length=11),
+  ),
+)
+assert_eq(built, b"\x12\x32\x10\x20\x18\x00\x01\x02\x03\x21\xA4")
+```
+
+For debugging, `frame.dump()` returns a multi-line text: the octets in hexadecimal, eight to a line, then the fields of the primary header and the position and length of each part of the frame.
+
 ### CRC-16/CCSDS
 
 ```json
@@ -320,7 +440,7 @@ time stamp      CUC 1958-01-01T03:25:45.500 TAI
 moon test --target all
 ```
 
-126 tests pass on all four backends. The code is cross-checked against the Python reference implementation [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0: decoding and encoding of 1,000 space packet headers, parsing and rebuilding of 200 complete packets, and the output of the sequence counter over 100 runs (3,911 counts) all agree; so do the parsing and conversions of 1,000 CDS time codes (seven-octet form), and of 1,000 CDS time codes built by this library, which the reference implementation reads back to the same day and milliseconds of day. The reference implementation subtracts the time of day from the start of the day for dates before 1970, so the differential vectors stay on or after 1970-01-01 and earlier times are covered by hand-computed vectors. It supports neither CUC nor CCS: the conversions of 500 CUC time codes (covering all 77 layouts) are compared with a second, independent calculation in Python integers, and 500 CCS time codes (both calendar variations, all seven resolutions, years 1 to 9999) with the calendar of Python's `datetime`. There is also a property test: a random payload is cut into 1 to 12 segments, each sent as a real packet and parsed again, and put back together; 1,000 rounds all return the original payload. Random octets either fail to parse or encode back to the same bytes, 20,000 rounds each for CUC, CDS and CCS. The vectors come from the scripts in `tools/` with a fixed random seed, so they regenerate identically.
+169 tests pass on all four backends. The code is cross-checked against the Python reference implementation [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0: decoding and encoding of 1,000 space packet headers, parsing and rebuilding of 200 complete packets, and the output of the sequence counter over 100 runs (3,911 counts) all agree; so do the parsing and conversions of 1,000 CDS time codes (seven-octet form), and of 1,000 CDS time codes built by this library, which the reference implementation reads back to the same day and milliseconds of day. The reference implementation subtracts the time of day from the start of the day for dates before 1970, so the differential vectors stay on or after 1970-01-01 and earlier times are covered by hand-computed vectors. It supports neither CUC nor CCS: the conversions of 500 CUC time codes (covering all 77 layouts) are compared with a second, independent calculation in Python integers, and 500 CCS time codes (both calendar variations, all seven resolutions, years 1 to 9999) with the calendar of Python's `datetime`. The parsing of TM transfer frames agrees with the reference implementation's `TmTransferFrame` on 1,000 frames: every field of the primary header, and the position and length of the secondary header, the data field, the OCF and the FECF. Of 200 of those frames with one to three bits flipped at random, both refuse every one, as they do every one of 305 truncated prefixes. In the other direction, the reference implementation reads 300 frames built by this library to the same fields and packs them back to the same octets. It is looser than the standard in a few places: it ignores the transfer frame version number and the reserved bits, accepts a secondary header of another version or with a length field of 0, does not check that there is a data field, and accepts a truncated frame on a channel without an FECF. This library refuses such frames as the standard asks; 20 of them are kept as vectors of the disagreement. There is also a property test: a random payload is cut into 1 to 12 segments, each sent as a real packet and parsed again, and put back together; 1,000 rounds all return the original payload. Random octets either fail to parse or encode back to the same bytes, 20,000 rounds each for CUC, CDS and CCS. 20,000 random octet strings are parsed as TM frames as well: every accessor of a frame that parses gives the octets its layout names, and one bit flipped at random makes the FECF check fail. The vectors come from the scripts in `tools/` with a fixed random seed, so they regenerate identically.
 
 ## Development
 

@@ -4,7 +4,7 @@
 
 CCSDS 空间包、TM 遥测传输帧和星载时间码的纯 MoonBit 实现：从原始字节流中同步并解出遥测帧、提取空间包。核心代码只做纯计算，不含文件和网络 I/O，不依赖第三方库，native、wasm、wasm-gc、js 四个后端都能构建和测试。
 
-> **状态：开发中。** CRC-16/CCSDS、空间包、包的序列计数跟踪、分段重组和分发，以及 CUC、CDS 和 CCS 时间码已经完成，并与参考实现或独立计算做了差分对照；标为"计划中"的部分还不能用。已实现的功能都在仓库的 `main` 分支上；mooncakes 上的 0.1.0 只含 CRC-16 和空间包，其余要等下一次发布。
+> **状态：开发中。** CRC-16/CCSDS、空间包、包的序列计数跟踪、分段重组和分发，CUC、CDS 和 CCS 时间码，以及 TM 传输帧的结构和解析已经完成，并与参考实现或独立计算做了差分对照；标为"计划中"的部分还不能用。已实现的功能都在仓库的 `main` 分支上；mooncakes 上的 0.1.0 只含 CRC-16 和空间包，其余要等下一次发布。
 
 ## 功能状态
 
@@ -14,7 +14,8 @@ CCSDS 空间包、TM 遥测传输帧和星载时间码的纯 MoonBit 实现：�
 | 空间包：主头、整包解析与构造 | CCSDS 133.0-B-2 §4.1 | 已实现 |
 | 包序列计数跟踪、分段重组、按 APID 分发 | CCSDS 133.0-B-2 §4.3 | 已实现 |
 | CUC、CDS、CCS 时间码：解析、构造、换算 | CCSDS 301.0-B-4 §3.1–§3.4、附录 A | 已实现 |
-| TM 传输帧：解析、验收、拆包 | CCSDS 132.0-B-3 | 计划中 |
+| TM 传输帧：帧头、管理参数、帧解析与构造、OID 伪随机序列 | CCSDS 132.0-B-3 §4.1、§5.1–§5.3、附录 D | 已实现 |
+| TM 传输帧：帧验收、计数连续性、虚拟信道解复用、拆包 | CCSDS 132.0-B-3 §4.3 | 计划中 |
 | 字节流帧同步与解帧（ASM `1ACFFC1D`） | CCSDS 132.0-B-3、131.0-B | 计划中 |
 | 命令行工具 | — | 计划中 |
 
@@ -273,6 +274,125 @@ assert_true(router.route(packet=incoming))
 apid 66: 3 octets
 ```
 
+### TM 传输帧
+
+导入子包 `Mr-Shi123/moonccsds/tm`（同样要等下一次发布才会出现在 mooncakes 上）：
+
+```json
+import {
+  "Mr-Shi123/moonccsds/tm",
+}
+```
+
+TM 传输帧（132.0-B-3 §4.1）以 6 字节的主头开始：传输帧版本号、航天器标识、虚拟信道标识、OCF 标志、主信道帧计数、虚拟信道帧计数，以及数据域状态——二级头标志、同步标志、包序标志、段长标识和首头指针。主头之后依次是可选的帧二级头、数据域、可选的操作控制域（OCF）；物理信道带帧差错控制域（FECF）时，帧尾还有 2 字节。帧长是物理信道的管理参数，每帧相同，所以解析时要先给出它：
+
+```moonbit
+// 一帧 11 字节：主头、3 字节数据域、FECF。
+let wire = b"\x12\x32\x10\x20\x18\x00\x01\x02\x03\x21\xA4"
+let config = @tm.TmFrameConfig::new(
+  channel=@tm.TmPhysicalChannel::new(frame_length=11),
+)
+let frame = @tm.TmFrame::parse(wire[:], config~)
+assert_eq(frame.header.scid, 0x123)
+assert_eq(frame.header.vcid, 1)
+assert_eq(frame.data_field().to_owned(), b"\x01\x02\x03")
+assert_eq(frame.fecf(), Some(0x21A4))
+println(frame)
+```
+
+```text
+tm transfer frame of 11 octets: tfvn=0 scid=291 vcid=1 ocf=false mc_count=16 vc_count=32 secondary_header=false sync=false packet_order=false segment_length_id=3 fhp=0 data field 3 octets
+```
+
+`TmFrame` 不复制数据：`data_field()` 等访问器给出的是原缓冲的视图，`to_bytes()` 得到独立的副本。信道没有 FECF 时传 `has_fecf=false`；帧长的默认上限是 2048，`max_frame_length` 可以调整。
+
+解析时校验 FECF：不含 FECF 的帧算出的 CRC 要与它相同，不符则抛出 `CrcMismatch{expected, computed}`。`check_fecf()` 是另一种等价的检查，对含 FECF 的整帧算 CRC，结果为 0 才是对的。
+
+每个虚拟信道的管理参数说明它的帧是否总带二级头和 OCF、二级头多长。不给出时，一切按帧内的标志解析：
+
+```moonbit
+// 虚拟信道 1 的每一帧都带 6 字节的二级头和一个 OCF。
+let of_vc_1 = @tm.TmFrameConfig::new(
+  channel=@tm.TmPhysicalChannel::new(frame_length=21),
+).with_vc(
+  vcid=1,
+  settings=@tm.TmVcSettings::new(
+    secondary_header=@tm.FieldPresence::Present,
+    secondary_header_length=6,
+    ocf=@tm.FieldPresence::Present,
+  ),
+)
+let full = @tm.TmFrame::parse(
+  b"\x12\x33\x10\x20\x98\x00\x05\x11\x22\x33\x44\x55\x61\x62\x63\x01\x20\x00\x00\xB7\x7C"[:],
+  config=of_vc_1,
+)
+let secondary = full.secondary_header().unwrap()
+assert_eq(secondary.data_field().to_owned(), b"\x11\x22\x33\x44\x55")
+assert_eq(full.data_field().to_owned(), b"\x61\x62\x63")
+// OCF 的 bit 0 为 0：Type-1 报告，通常是 CLCW。
+let report = full.ocf().unwrap()
+assert_eq(report.is_type_2_report, false)
+assert_eq(report.raw().to_owned(), b"\x01\x20\x00\x00")
+```
+
+解析失败时抛出 `TmFrameError`：可用字节少于帧长是 `TooShort`；传输帧版本号不是 `00` 是 `BadVersion`；二级头的版本不是 `00`、长度字段是 0 是 `InvalidSecondaryHeader`；帧与虚拟信道的管理参数不符是 `InconsistentSecondaryHeader` 或 `InconsistentFlags`；二级头和帧尾把数据域挤没了是 `DataFieldTooSmall`。数据域至少 1 字节；二级头的长度字段是总长减 1，合法值 1–63。
+
+在承载包或空闲数据的帧里，包序标志保留为 0，段长标识固定为 `11`。标准的接收流程并不因此丢弃帧，所以默认不检查，由 `header.flag_faults()` 报告出来；`strict=true` 时解析会拒绝这样的帧：
+
+```moonbit
+// 段长标识为 01，标准规定是 11。
+let strict = @tm.TmFrameConfig::new(
+  channel=@tm.TmPhysicalChannel::new(frame_length=9),
+  strict=true,
+)
+try
+  @tm.TmFrame::parse(b"\x12\x32\x10\x20\x08\x00\x61\xE4\xA8"[:], config=strict)
+catch {
+  err => println(err)
+} noraise {
+  _ => println("accepted")
+}
+```
+
+```text
+tm frame: the segment length identifier is 1, although only 3 is defined for packets and idle data
+```
+
+首头指针为 `11111111110` 的帧只装空闲数据（OID 帧），由 `is_oid()` 识别，它的数据域填的是附录 D 的伪随机序列。序列从设备启动时起连续生成，不逐帧重启，所以每条帧流配一个 `OidSequence`：发送侧用 `take` 或 `fill` 取序列，接收侧用 `matches` 比对，比对成功才前进：
+
+```moonbit
+let idle = @tm.TmFrame::parse(
+  b"\x12\x32\x10\x20\x1F\xFE\xFF\xFF\xFF\xFF\x6D\xB6\xD8\x61\x45\x1F\x11\xF9\xF3"[:],
+  config=@tm.TmFrameConfig::new(
+    channel=@tm.TmPhysicalChannel::new(frame_length=19),
+  ),
+)
+assert_true(idle.is_oid())
+let sequence = @tm.OidSequence::new()
+assert_true(sequence.matches(idle.data_field()))
+assert_eq(sequence.take(4), b"\xF1\x97\x16\x72")
+```
+
+发送侧用 `build_tm_frame` 拼帧：给出主头、数据域和可选的二级头与 OCF，它按管理参数核对这些部分，再补上 FECF。数据域要正好填满帧：
+
+```moonbit
+let built = @tm.build_tm_frame(
+  header=@tm.TmFrameHeader::new(
+    scid=0x123,
+    vcid=1,
+    master_channel_frame_count=0x10,
+    vc_frame_count=0x20,
+  ),
+  data_field=b"\x01\x02\x03",
+  config=@tm.TmFrameConfig::new(
+    channel=@tm.TmPhysicalChannel::new(frame_length=11),
+  ),
+)
+assert_eq(built, b"\x12\x32\x10\x20\x18\x00\x01\x02\x03\x21\xA4")
+```
+
+调试时 `frame.dump()` 给出多行文本：先是每行 8 字节的十六进制，再是主头各字段，以及各部分在帧里的位置和长度。
+
 ### CRC-16/CCSDS
 
 ```json
@@ -319,7 +439,7 @@ time stamp      CUC 1958-01-01T03:25:45.500 TAI
 moon test --target all
 ```
 
-126 个测试在四个后端上都通过。与 Python 参考实现 [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0 做了差分对照：1,000 组空间包头的解码和编码、200 个完整包的解析和重建都逐字节一致，序列计数器的 100 段输出（3,911 个取值）也一致；1,000 个 CDS 时间码（7 字节形式）的解析和换算一致，反过来由本库构造的 1,000 个 CDS 时间码，参考实现也都解出相同的日和当日毫秒。参考实现把 1970 年之前的当日时间从当天零点里减掉，所以差分向量只取 1970 年之后的日期，更早的时间用手算向量测试。参考实现不支持 CUC 和 CCS：500 个 CUC 时间码（覆盖全部 77 种布局）的换算结果用 Python 整数运算独立计算，500 个 CCS 时间码（两种历法变体、7 种分辨率，年份从 1 到 9999）用 Python 标准库的日历 `datetime` 独立换算，都做了对照。另有性质测试：随机载荷随机切成 1 到 12 段，逐段组成真实的包再解析、重组，1,000 轮全部与原数据一致；随机字节串解析时要么报错、要么能原样再编码，CUC、CDS 和 CCS 各 20,000 轮。向量由 `tools/` 下的脚本生成，随机种子固定，所以每次生成结果相同。
+169 个测试在四个后端上都通过。与 Python 参考实现 [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0 做了差分对照：1,000 组空间包头的解码和编码、200 个完整包的解析和重建都逐字节一致，序列计数器的 100 段输出（3,911 个取值）也一致；1,000 个 CDS 时间码（7 字节形式）的解析和换算一致，反过来由本库构造的 1,000 个 CDS 时间码，参考实现也都解出相同的日和当日毫秒。参考实现把 1970 年之前的当日时间从当天零点里减掉，所以差分向量只取 1970 年之后的日期，更早的时间用手算向量测试。参考实现不支持 CUC 和 CCS：500 个 CUC 时间码（覆盖全部 77 种布局）的换算结果用 Python 整数运算独立计算，500 个 CCS 时间码（两种历法变体、7 种分辨率，年份从 1 到 9999）用 Python 标准库的日历 `datetime` 独立换算，都做了对照。TM 传输帧与参考实现的 `TmTransferFrame` 对照 1,000 帧，主头的每个字段，以及二级头、数据域、OCF、FECF 的位置和长度都一致；其中 200 帧随机翻转了 1 到 3 位，两边都拒绝，305 个截断前缀两边也都拒绝。反过来由本库构造的 300 帧，参考实现解出相同的字段，并重新打包成同样的字节。参考实现在几处比标准宽松：不看传输帧版本号和保留位，接受版本不是 `00` 或长度字段为 0 的二级头，不检查数据域是否为空，截断的帧在没有 FECF 的信道上照样接受。本库按标准拒绝这些帧，这样的 20 帧作为分歧向量入库。另有性质测试：随机载荷随机切成 1 到 12 段，逐段组成真实的包再解析、重组，1,000 轮全部与原数据一致；随机字节串解析时要么报错、要么能原样再编码，CUC、CDS 和 CCS 各 20,000 轮；TM 传输帧用 20,000 组随机字节解析，解出的帧各个访问器给出的都是布局所指的字节，再随机翻转一位后 FECF 校验失败。向量由 `tools/` 下的脚本生成，随机种子固定，所以每次生成结果相同。
 
 ## 开发
 
