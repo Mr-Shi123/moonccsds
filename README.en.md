@@ -4,7 +4,7 @@
 
 CCSDS space packets, TM transfer frames and on-board time codes in pure MoonBit: synchronize a raw byte stream, decode the telemetry frames and extract the space packets they carry. The core is pure computation with no file or network I/O and no third-party dependencies, and builds and tests on the native, wasm, wasm-gc and js backends.
 
-> **Status: under development.** CRC-16/CCSDS, space packets, sequence count tracking, segment reassembly and routing of packets, and the CUC and CDS time codes are complete and cross-checked against a reference implementation or an independent calculation; the parts marked "planned" below are not usable yet. Everything implemented is on the `main` branch of the repository; version 0.1.0 on mooncakes holds CRC-16 and space packets only, the rest follows with the next release.
+> **Status: under development.** CRC-16/CCSDS, space packets, sequence count tracking, segment reassembly and routing of packets, and the CUC, CDS and CCS time codes are complete and cross-checked against a reference implementation or an independent calculation; the parts marked "planned" below are not usable yet. Everything implemented is on the `main` branch of the repository; version 0.1.0 on mooncakes holds CRC-16 and space packets only, the rest follows with the next release.
 
 ## Feature status
 
@@ -13,8 +13,7 @@ CCSDS space packets, TM transfer frames and on-board time codes in pure MoonBit:
 | CRC-16/CCSDS (frame error control field, FECF) | CCSDS 132.0-B-3 §4.1.6 | Implemented |
 | Space packets: primary header, packet parsing and building | CCSDS 133.0-B-2 §4.1 | Implemented |
 | Packet sequence count tracking, segment reassembly, routing by APID | CCSDS 133.0-B-2 §4.3 | Implemented |
-| CUC and CDS time codes: parsing, building, conversion | CCSDS 301.0-B-4 §3.1–§3.3, Annex A | Implemented |
-| CCS time codes | CCSDS 301.0-B-4 §3.4 | Planned |
+| CUC, CDS and CCS time codes: parsing, building, conversion | CCSDS 301.0-B-4 §3.1–§3.4, Annex A | Implemented |
 | TM transfer frames: parsing, acceptance, packet extraction | CCSDS 132.0-B-3 | Planned |
 | Byte-stream frame synchronization (ASM `1ACFFC1D`) | CCSDS 132.0-B-3, 131.0-B | Planned |
 | Command-line tool | — | Planned |
@@ -89,7 +88,7 @@ import {
 }
 ```
 
-A time code of CCSDS 301.0-B-4 consists of an optional preamble field (P-field, which describes the format) and a time field (T-field, the value itself). This library parses the CUC and CDS codes; `decode` returns the time code and the number of octets it occupies.
+A time code of CCSDS 301.0-B-4 consists of an optional preamble field (P-field, which describes the format) and a time field (T-field, the value itself). This library parses the CUC, CDS and CCS codes; `decode` returns the time code and the number of octets it occupies.
 
 CUC is a count of basic time units since the epoch, followed by a binary fraction; the basic time takes 1–7 octets, the fraction 0–10. The P-field gives both lengths and says whether the epoch is the standard 1958-01-01 or one defined by an agency:
 
@@ -156,6 +155,24 @@ time code: 86400000 milliseconds of day, 86399999 at most
 CDS 1970-01-01T23:59:60.000 UTC
 ```
 
+CCS writes a Gregorian date and a time of day in binary coded decimal, on UTC: two octets for the year, then the month and day (or a 16-bit day of the year) and the hour, minute and second, one octet each, then 0 to 6 subsecond segments of decimal digits, 10⁻² seconds down to 10⁻¹² seconds:
+
+```moonbit
+// P-field 0x59 says: day of the year, one subsecond segment.
+// Day 354 of 2026, 12:34:56.25, which is 20 December.
+let (ccs, _) = @timecode.CcsTime::decode(b"\x59\x20\x26\x03\x54\x12\x34\x56\x25"[:])
+assert_eq(ccs.date.to_string(), "2026-12-20")
+assert_eq(ccs.hour * 3600 + ccs.minute * 60 + ccs.second, 45296)
+assert_eq(ccs.to_unix_milliseconds(), 1797770096250L)
+println(ccs)
+```
+
+```text
+CCS 2026-12-20T12:34:56.25 UTC
+```
+
+Decoding checks every segment against annex A: the date has to exist, and the second is at most 59. The 60 of a positive leap second is accepted only when `allow_leap_second=true` is passed, and it converts to the first second of the next minute.
+
 A sender builds a time code from its fields with `new` and gets the octets with `encode`. When the P-field is left out, the caller supplies the layout:
 
 ```moonbit
@@ -176,7 +193,7 @@ assert_eq(consumed, 6)
 assert_eq(bare.basic, 12345UL)
 ```
 
-A time code that cannot be read raises `TimecodeError`: `TooShort` when octets are missing, `UnknownTimeCode` when the identification is neither CUC nor CDS, `ReservedSubmilliseconds` when the submillisecond segment uses its reserved value, and `Overflow` when a conversion does not fit in 64 bits. The epoch is the CCSDS epoch 1958-01-01 unless a layout names another one. A P-field can only say that the epoch is agency-defined, not where it is, so such a time code needs `agency_epoch_unix_millis` (milliseconds relative to 1970-01-01), or the call raises `AgencyEpochRequired`. Conversions work in integers throughout and truncate fractions, never wrap; encoding a decoded time code gives back the original octets, including which of the permitted ways the P-field split the lengths over its two octets.
+A time code that cannot be read raises `TimecodeError`: `TooShort` when octets are missing, `UnknownTimeCode` when the identification is none of these three, `ReservedSubmilliseconds` or `ReservedResolution` when a submillisecond segment or a resolution uses its reserved value, `NotDecimal` when a binary coded decimal octet is not two decimal digits, `FieldOutOfRange` when a date or a time of day is outside the ranges of annex A, and `Overflow` when a conversion does not fit in 64 bits. The epoch is the CCSDS epoch 1958-01-01 unless a layout names another one. A P-field can only say that the epoch is agency-defined, not where it is, so such a time code needs `agency_epoch_unix_millis` (milliseconds relative to 1970-01-01), or the call raises `AgencyEpochRequired`. Conversions work in integers throughout and truncate fractions, never wrap; encoding a decoded time code gives back the original octets, including which of the permitted ways the P-field split the lengths over its two octets.
 
 ### Sequence counts, segment reassembly and routing by APID
 
@@ -303,7 +320,7 @@ time stamp      CUC 1958-01-01T03:25:45.500 TAI
 moon test --target all
 ```
 
-106 tests pass on all four backends. The code is cross-checked against the Python reference implementation [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0: decoding and encoding of 1,000 space packet headers, parsing and rebuilding of 200 complete packets, and the output of the sequence counter over 100 runs (3,911 counts) all agree; so do the parsing and conversions of 1,000 CDS time codes (seven-octet form), and of 1,000 CDS time codes built by this library, which the reference implementation reads back to the same day and milliseconds of day. The reference implementation subtracts the time of day from the start of the day for dates before 1970, so the differential vectors stay on or after 1970-01-01 and earlier times are covered by hand-computed vectors. It has no CUC support, so the conversions of 500 CUC time codes (covering all 77 layouts) are compared with a second, independent calculation in Python integers. There is also a property test: a random payload is cut into 1 to 12 segments, each sent as a real packet and parsed again, and put back together; 1,000 rounds all return the original payload. Random octets either fail to parse or encode back to the same bytes, 20,000 rounds each for CUC and CDS. The vectors come from the scripts in `tools/` with a fixed random seed, so they regenerate identically.
+126 tests pass on all four backends. The code is cross-checked against the Python reference implementation [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0: decoding and encoding of 1,000 space packet headers, parsing and rebuilding of 200 complete packets, and the output of the sequence counter over 100 runs (3,911 counts) all agree; so do the parsing and conversions of 1,000 CDS time codes (seven-octet form), and of 1,000 CDS time codes built by this library, which the reference implementation reads back to the same day and milliseconds of day. The reference implementation subtracts the time of day from the start of the day for dates before 1970, so the differential vectors stay on or after 1970-01-01 and earlier times are covered by hand-computed vectors. It supports neither CUC nor CCS: the conversions of 500 CUC time codes (covering all 77 layouts) are compared with a second, independent calculation in Python integers, and 500 CCS time codes (both calendar variations, all seven resolutions, years 1 to 9999) with the calendar of Python's `datetime`. There is also a property test: a random payload is cut into 1 to 12 segments, each sent as a real packet and parsed again, and put back together; 1,000 rounds all return the original payload. Random octets either fail to parse or encode back to the same bytes, 20,000 rounds each for CUC, CDS and CCS. The vectors come from the scripts in `tools/` with a fixed random seed, so they regenerate identically.
 
 ## Development
 
