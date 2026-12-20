@@ -1,0 +1,200 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "Mr-Shi123/moonccsds/tm"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub const FECF_LENGTH : Int32 = 2
+
+pub const FHP_NO_START : Int32 = 0x7FF
+
+pub const FHP_OID : Int32 = 0x7FE
+
+pub const MAX_FRAME_LENGTH : Int32 = 2048
+
+pub const MAX_SCID : Int32 = 0x3FF
+
+pub const MAX_SECONDARY_HEADER_LENGTH : Int32 = 64
+
+pub const MAX_VCID : Int32 = 7
+
+pub const MIN_SECONDARY_HEADER_LENGTH : Int32 = 2
+
+pub const OCF_LENGTH : Int32 = 4
+
+pub const SEGMENT_LENGTH_ID_NO_SEGMENTS : Int32 = 3
+
+pub const TM_FRAME_VERSION : Int32 = 0
+
+pub const TM_HEADER_LENGTH : Int32 = 6
+
+pub fn build_tm_frame(header~ : TmFrameHeader, data_field~ : Bytes, config~ : TmFrameConfig, secondary_header? : Bytes, ocf? : Bytes) -> Bytes raise TmFrameError
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub suberror TmFrameError {
+  TooShort(needed~ : Int32, available~ : Int32)
+  BadVersion(version~ : Int32)
+  InvalidSecondaryHeader(fault~ : SecondaryHeaderFault)
+  InconsistentSecondaryHeader(fault~ : SecondaryHeaderFault)
+  InconsistentFlags(fault~ : FlagFault)
+  DataFieldTooSmall(secondary_header_length~ : Int32, frame_length~ : Int32)
+  CrcMismatch(expected~ : UInt16, computed~ : UInt16)
+  FieldOutOfRange(field~ : String, value~ : Int32, min~ : Int32, max~ : Int32)
+  InvalidFrameLength(length~ : Int32, min~ : Int32, max~ : Int32)
+  DataFieldLengthMismatch(expected~ : Int32, got~ : Int32)
+}
+pub fn TmFrameError::to_string(Self) -> String
+pub impl Show for TmFrameError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum FieldPresence {
+  Unspecified
+  Present
+  Absent
+}
+pub fn FieldPresence::to_string(Self) -> String
+pub impl Show for FieldPresence
+
+#derive(Eq, @debug.Debug)
+pub(all) enum FlagFault {
+  OcfPresence(flag~ : Bool, configured~ : Bool)
+  PacketOrderFlag
+  SegmentLengthId(value~ : Int32)
+}
+pub fn FlagFault::to_string(Self) -> String
+pub impl Show for FlagFault
+
+#derive(Eq, @debug.Debug)
+pub(all) struct FrameLayout {
+  secondary_header_length : Int32
+  data_field_length : Int32
+  has_ocf : Bool
+  has_fecf : Bool
+}
+pub fn FrameLayout::data_field_range(Self) -> (Int32, Int32)
+pub fn FrameLayout::fecf_range(Self) -> (Int32, Int32)?
+pub fn FrameLayout::frame_length(Self) -> Int32
+pub fn FrameLayout::ocf_range(Self) -> (Int32, Int32)?
+pub fn FrameLayout::secondary_header_range(Self) -> (Int32, Int32)
+pub fn FrameLayout::to_string(Self) -> String
+pub impl Show for FrameLayout
+
+pub struct OcfReport {
+  is_type_2_report : Bool
+  is_sdls_report : Bool
+  // private fields
+}
+pub fn OcfReport::decode(BytesView, offset? : Int32) -> Self raise TmFrameError
+pub fn OcfReport::raw(Self) -> BytesView
+pub fn OcfReport::to_string(Self) -> String
+pub impl Show for OcfReport
+
+pub struct OidSequence {
+  // private fields
+}
+pub fn OidSequence::fill(Self, FixedArray[Byte], offset? : Int32, count~ : Int32) -> Unit
+pub fn OidSequence::matches(Self, BytesView) -> Bool
+pub fn OidSequence::new() -> Self
+pub fn OidSequence::take(Self, Int32) -> Bytes
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SecondaryHeaderFault {
+  Version(value~ : Int32)
+  NoData
+  Presence(flag~ : Bool, expected~ : Bool)
+  Length(value~ : Int32, configured~ : Int32)
+}
+pub fn SecondaryHeaderFault::to_string(Self) -> String
+pub impl Show for SecondaryHeaderFault
+
+pub struct TmFrame {
+  header : TmFrameHeader
+  layout : FrameLayout
+  // private fields
+}
+pub fn TmFrame::as_bytes(Self) -> BytesView
+pub fn TmFrame::check_fecf(Self) -> Bool
+pub fn TmFrame::data_field(Self) -> BytesView
+pub fn TmFrame::dump(Self) -> String
+pub fn TmFrame::fecf(Self) -> UInt16?
+pub fn TmFrame::is_oid(Self) -> Bool
+pub fn TmFrame::length(Self) -> Int32
+pub fn TmFrame::ocf(Self) -> OcfReport?
+pub fn TmFrame::parse(BytesView, offset? : Int32, config~ : TmFrameConfig) -> Self raise TmFrameError
+pub fn TmFrame::secondary_header(Self) -> TmSecondaryHeader?
+pub fn TmFrame::to_bytes(Self) -> Bytes
+pub fn TmFrame::to_string(Self) -> String
+pub impl Show for TmFrame
+
+#derive(Eq, @debug.Debug)
+pub struct TmFrameConfig {
+  channel : TmPhysicalChannel
+  strict : Bool
+  // private fields
+}
+pub fn TmFrameConfig::new(channel~ : TmPhysicalChannel, settings? : TmVcSettings, strict? : Bool) -> Self raise TmFrameError
+pub fn TmFrameConfig::resolve(Self, header~ : TmFrameHeader, secondary_header_length~ : Int32) -> FrameLayout raise TmFrameError
+pub fn TmFrameConfig::settings_for(Self, Int32) -> TmVcSettings raise TmFrameError
+pub fn TmFrameConfig::with_vc(Self, vcid~ : Int32, settings~ : TmVcSettings) -> Self raise TmFrameError
+
+#derive(Eq, @debug.Debug)
+pub struct TmFrameHeader {
+  version : Int32
+  scid : Int32
+  vcid : Int32
+  ocf_flag : Bool
+  master_channel_frame_count : Int32
+  vc_frame_count : Int32
+  secondary_header_flag : Bool
+  sync_flag : Bool
+  packet_order_flag : Bool
+  segment_length_id : Int32
+  first_header_pointer : Int32
+}
+pub fn TmFrameHeader::decode(BytesView, offset? : Int32) -> Self raise TmFrameError
+pub fn TmFrameHeader::dump(Self) -> String
+pub fn TmFrameHeader::encode(Self) -> Bytes
+pub fn TmFrameHeader::encode_to(Self, FixedArray[Byte], offset? : Int32) -> Unit raise TmFrameError
+pub fn TmFrameHeader::flag_faults(Self) -> Array[FlagFault]
+pub fn TmFrameHeader::is_oid(Self) -> Bool
+pub fn TmFrameHeader::new(scid~ : Int32, vcid? : Int32, first_header_pointer? : Int32, master_channel_frame_count? : Int32, vc_frame_count? : Int32, ocf_flag? : Bool, secondary_header_flag? : Bool, sync_flag? : Bool, packet_order_flag? : Bool, segment_length_id? : Int32, version? : Int32) -> Self raise TmFrameError
+pub fn TmFrameHeader::to_string(Self) -> String
+pub impl Show for TmFrameHeader
+
+#derive(Eq, @debug.Debug)
+pub struct TmPhysicalChannel {
+  frame_length : Int32
+  has_fecf : Bool
+}
+pub fn TmPhysicalChannel::new(frame_length~ : Int32, has_fecf? : Bool, max_frame_length? : Int32) -> Self raise TmFrameError
+pub fn TmPhysicalChannel::to_string(Self) -> String
+pub impl Show for TmPhysicalChannel
+
+pub struct TmSecondaryHeader {
+  version : Int32
+  // private fields
+}
+pub fn TmSecondaryHeader::as_bytes(Self) -> BytesView
+pub fn TmSecondaryHeader::data_field(Self) -> BytesView
+pub fn TmSecondaryHeader::decode(BytesView, offset? : Int32) -> Self raise TmFrameError
+pub fn TmSecondaryHeader::length(Self) -> Int32
+pub fn TmSecondaryHeader::to_string(Self) -> String
+pub impl Show for TmSecondaryHeader
+
+#derive(Eq, @debug.Debug)
+pub struct TmVcSettings {
+  secondary_header : FieldPresence
+  secondary_header_length : Int32?
+  ocf : FieldPresence
+}
+pub fn TmVcSettings::new(secondary_header? : FieldPresence, secondary_header_length? : Int32, ocf? : FieldPresence) -> Self raise TmFrameError
+pub fn TmVcSettings::to_string(Self) -> String
+pub impl Show for TmVcSettings
+
+// Type aliases
+
+// Traits
