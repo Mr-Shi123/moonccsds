@@ -2,7 +2,7 @@
 """Generate MoonBit test vectors for time codes.
 
 The vectors are written as a MoonBit source file so that the tests need no
-file access and run on every backend. The file holds two tables.
+file access and run on every backend. The file holds three tables.
 
 ``cds_vectors``
     Seven-octet CDS time codes packed by the Python reference implementation
@@ -23,6 +23,16 @@ file access and run on every backend. The file holds two tables.
     carry a fraction that only rounds down correctly when the octets beyond
     the eighth are taken into account.
 
+``ccs_vectors``
+    CCS time codes of both calendar variations and every resolution, packed
+    from moments chosen here, with the Unix milliseconds and nanoseconds and
+    the day of the year that Python's ``datetime`` computes for them. Neither
+    the reference implementation nor the library's calendar is consulted:
+    ``datetime`` keeps the proleptic Gregorian calendar in its own way, so
+    this table cross-checks the library's calendar from the year 1 to 9999,
+    around the leap days of the years divisible by 100, and at both ends of
+    the range of 64-bit nanoseconds.
+
 Usage:
     python tools/gen_timecode_vectors.py timecode/timecode_vectors_test.mbt
 
@@ -37,6 +47,7 @@ from spacepackets.ccsds.time.cds import CdsShortTimestamp
 
 CDS_COUNT = 1000
 CUC_COUNT = 500
+CCS_COUNT = 500
 SEED = 20261219
 CCSDS_EPOCH_UNIX_DAYS = 4383
 MS_PER_DAY = 86_400_000
@@ -275,6 +286,109 @@ def cuc_lines(rng):
     return lines
 
 
+def bcd(value):
+    """A number below 100 as two decimal digits in one octet."""
+    assert 0 <= value <= 99, value
+    return (value // 10 << 4) | value % 10
+
+
+def ccs_cases(rng):
+    """(moment, resolution, subsecond octets) of CCS time codes: calendar edge
+    cases in every resolution first, then random moments of the whole range
+    of years."""
+    first = datetime.datetime(1, 1, 1)
+    last = datetime.datetime(9999, 12, 31, 23, 59, 59)
+    dates = [
+        datetime.datetime(1, 1, 1),
+        datetime.datetime(4, 2, 29),
+        datetime.datetime(100, 3, 1),
+        datetime.datetime(400, 2, 29),
+        datetime.datetime(1582, 10, 15),
+        datetime.datetime(1600, 2, 29),
+        # The first and the last moment 64 bits of nanoseconds reach.
+        datetime.datetime(1677, 9, 21, 0, 12, 43),
+        datetime.datetime(1700, 3, 1),
+        datetime.datetime(1900, 2, 28, 23, 59, 59),
+        datetime.datetime(1900, 3, 1),
+        datetime.datetime(1958, 1, 1),
+        datetime.datetime(1970, 1, 1),
+        datetime.datetime(2000, 2, 29),
+        datetime.datetime(2016, 12, 31, 23, 59, 59),
+        datetime.datetime(2024, 2, 29),
+        datetime.datetime(2100, 3, 1),
+        datetime.datetime(2262, 4, 11, 23, 47, 16),
+        datetime.datetime(2400, 2, 29),
+        last,
+    ]
+
+    def subseconds(resolution):
+        return bytes(bcd(rng.randrange(100)) for _ in range(resolution))
+
+    cases = [
+        (date, resolution, subseconds(resolution))
+        for date in dates
+        for resolution in range(7)
+    ]
+    span = (last - first).days * 86400 + 86399
+    while len(cases) < CCS_COUNT:
+        resolution = rng.randint(0, 6)
+        cases.append(
+            (
+                first + datetime.timedelta(seconds=rng.randrange(span)),
+                resolution,
+                subseconds(resolution),
+            )
+        )
+    return cases[:CCS_COUNT]
+
+
+def ccs_lines(rng):
+    """The ``ccs_vectors`` table. The calendar variation alternates, so that
+    both appear with every edge-case date."""
+    unix = datetime.datetime(1970, 1, 1)
+    lines = []
+    for index, (moment, resolution, sub) in enumerate(ccs_cases(rng)):
+        by_day_of_year = index % 2 == 1
+        day_of_year = moment.timetuple().tm_yday
+        octets = bytes(
+            [0x50 | (by_day_of_year << 3) | resolution]
+            + [bcd(moment.year // 100), bcd(moment.year % 100)]
+            + (
+                [bcd(day_of_year // 100), bcd(day_of_year % 100)]
+                if by_day_of_year
+                else [bcd(moment.month), bcd(moment.day)]
+            )
+            + [bcd(moment.hour), bcd(moment.minute), bcd(moment.second)]
+        ) + sub
+        # The octets come back as the moment they were made of, whichever
+        # segments they carry.
+        read_back = datetime.datetime(
+            moment.year,
+            1 if by_day_of_year else moment.month,
+            1 if by_day_of_year else moment.day,
+            moment.hour,
+            moment.minute,
+            moment.second,
+        ) + datetime.timedelta(days=day_of_year - 1 if by_day_of_year else 0)
+        assert read_back == moment
+        seconds = (moment - unix).days * 86400 + moment.hour * 3600
+        seconds += moment.minute * 60 + moment.second
+        digits = "".join(f"{octet >> 4}{octet & 0x0F}" for octet in sub)
+        unix_millis = seconds * 1000 + int((digits + "000")[:3])
+        unix_nanos = seconds * 10**9 + int((digits + "000000000")[:9])
+        date = f"{moment.year:04d}-{moment.month:02d}-{moment.day:02d}"
+        lines.append(
+            "  ({}, {}L, {}, {}, {}),".format(
+                moonbit_bytes(octets),
+                unix_millis,
+                option(unix_nanos),
+                quote(date),
+                day_of_year,
+            )
+        )
+    return lines
+
+
 def moonbit_bytes(data):
     return 'b"{}"'.format("".join("\\x{:02X}".format(byte) for byte in data))
 
@@ -292,6 +406,8 @@ def main():
         cds_lines="\n".join(cds_lines(rng)),
         cuc_count=CUC_COUNT,
         cuc_lines="\n".join(cuc_lines(rng)),
+        ccs_count=CCS_COUNT,
+        ccs_lines="\n".join(ccs_lines(rng)),
         agency_epoch_unix_millis=AGENCY_EPOCH_UNIX_MILLIS,
         seed=SEED,
     )
@@ -309,8 +425,8 @@ TEMPLATE = """\
 //
 // Seeded with {seed}, so every run produces the same file. The CDS vectors
 // come from the Python reference implementation spacepackets 0.32.0 (PyPI,
-// Apache-2.0); the CUC vectors are computed with Python integers. See the
-// script for what each column holds.
+// Apache-2.0); the CUC vectors are computed with Python integers and the CCS
+// vectors with Python's calendar. See the script for what each column holds.
 
 ///|
 /// (time code, CCSDS days, milliseconds of day, Unix milliseconds, date, time
@@ -334,6 +450,15 @@ let cuc_vectors : Array[
   (Bytes, Int, Int, Int, Int, UInt64, Int64?, Int64?, Int64?, Int64?),
 ] = [
 {cuc_lines}
+]
+
+///|
+/// (time code, Unix milliseconds, Unix nanoseconds, date, day of the year)
+/// of {ccs_count} CCS time codes of both calendar variations and every
+/// resolution, as Python's datetime converts them. A nanosecond count that
+/// does not fit in 64 bits is `None`.
+let ccs_vectors : Array[(Bytes, Int64, Int64?, String, Int32)] = [
+{ccs_lines}
 ]
 """
 
