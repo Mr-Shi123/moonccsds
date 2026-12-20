@@ -14,6 +14,11 @@ pub suberror TimecodeError {
   /// The P-field gives the submillisecond segment of a CDS time code its
   /// reserved length, `11`.
   ReservedSubmilliseconds
+  /// The P-field gives the resolution of a CCS time code its reserved value,
+  /// `111`.
+  ReservedResolution
+  /// An octet of a CCS time field is not two decimal digits.
+  NotDecimal(field~ : String, octet~ : Int32)
   /// The time code counts from an agency-defined epoch, which it does not
   /// locate.
   AgencyEpochRequired
@@ -47,6 +52,11 @@ fn message(err : TimecodeError) -> String {
       "time code: the P-field goes on into an octet the time code does not define"
     ReservedSubmilliseconds =>
       "time code: the submillisecond segment length 11 is reserved"
+    ReservedResolution => "time code: the resolution 111 is reserved"
+    NotDecimal(field~, octet~) => {
+      let digits = octet.to_string(radix=16).pad_start(2, '0')
+      "time code: the \{field} octet 0x\{digits} is not two decimal digits"
+    }
     AgencyEpochRequired =>
       "time code: the epoch is agency-defined, so its offset from the Unix epoch must be given"
     FieldOutOfRange(field~, value~, min~, max~) =>

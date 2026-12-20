@@ -27,6 +27,8 @@ pub suberror TimecodeError {
   UnknownTimeCode(id~ : Int32)
   PreambleTooLong
   ReservedSubmilliseconds
+  ReservedResolution
+  NotDecimal(field~ : String, octet~ : Int32)
   AgencyEpochRequired
   FieldOutOfRange(field~ : String, value~ : Int32, min~ : Int32, max~ : Int32)
   ValueTooLarge(field~ : String, value~ : UInt64, max~ : UInt64)
@@ -39,6 +41,45 @@ pub fn TimecodeError::to_string(Self) -> String
 pub impl Show for TimecodeError
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum CcsCalendar {
+  MonthAndDay
+  DayOfYear
+}
+pub fn CcsCalendar::to_string(Self) -> String
+pub impl Show for CcsCalendar
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CcsLayout {
+  calendar : CcsCalendar
+  resolution : Int32
+}
+pub fn CcsLayout::length(Self) -> Int32
+pub fn CcsLayout::new(calendar? : CcsCalendar, resolution? : Int32) -> Self raise TimecodeError
+pub fn CcsLayout::to_string(Self) -> String
+pub impl Show for CcsLayout
+
+#derive(Eq, @debug.Debug)
+pub struct CcsTime {
+  layout : CcsLayout
+  date : CivilDate
+  hour : Int32
+  minute : Int32
+  second : Int32
+  subseconds : Bytes
+  preamble_octets : Int32
+}
+pub fn CcsTime::decode(BytesView, offset? : Int32, layout? : CcsLayout, allow_leap_second? : Bool) -> (Self, Int32) raise TimecodeError
+pub fn CcsTime::encode(Self) -> Bytes
+pub fn CcsTime::encode_to(Self, FixedArray[Byte], offset? : Int32) -> Int32 raise TimecodeError
+pub fn CcsTime::length(Self) -> Int32
+pub fn CcsTime::new(layout~ : CcsLayout, date~ : CivilDate, hour~ : Int32, minute~ : Int32, second~ : Int32, subseconds? : Bytes, allow_leap_second? : Bool, preamble_octets? : Int32) -> Self raise TimecodeError
+pub fn CcsTime::to_parts(Self) -> (CivilDate, Int32, Int32, Int32, Bytes)
+pub fn CcsTime::to_string(Self) -> String
+pub fn CcsTime::to_unix_milliseconds(Self) -> Int64
+pub fn CcsTime::to_unix_nanoseconds(Self) -> Int64 raise TimecodeError
+pub impl Show for CcsTime
+
 #derive(Eq, @debug.Debug)
 pub(all) struct CdsLayout {
   day_bits : Int32

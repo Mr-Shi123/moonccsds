@@ -24,3 +24,12 @@ pub extend CucTime with Show::{to_string}
 
 ///|
 pub extend CdsTime with Show::{to_string}
+
+///|
+pub extend CcsCalendar with Show::{to_string}
+
+///|
+pub extend CcsLayout with Show::{to_string}
+
+///|
+pub extend CcsTime with Show::{to_string}
