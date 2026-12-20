@@ -4,7 +4,7 @@
 
 CCSDS 空间包、TM 遥测传输帧和星载时间码的纯 MoonBit 实现：从原始字节流中同步并解出遥测帧、提取空间包。核心代码只做纯计算，不含文件和网络 I/O，不依赖第三方库，native、wasm、wasm-gc、js 四个后端都能构建和测试。
 
-> **状态：开发中。** CRC-16/CCSDS、空间包，以及包的序列计数跟踪、分段重组和分发已经完成，并通过了与参考实现的差分测试；标为"计划中"的部分还不能用。已实现的功能都在仓库的 `main` 分支上；mooncakes 上的 0.1.0 只含 CRC-16 和空间包，其余要等下一次发布。
+> **状态：开发中。** CRC-16/CCSDS、空间包、包的序列计数跟踪、分段重组和分发，以及 CUC 和 CDS 时间码已经完成，并与参考实现或独立计算做了差分对照；标为"计划中"的部分还不能用。已实现的功能都在仓库的 `main` 分支上；mooncakes 上的 0.1.0 只含 CRC-16 和空间包，其余要等下一次发布。
 
 ## 功能状态
 
@@ -13,7 +13,8 @@ CCSDS 空间包、TM 遥测传输帧和星载时间码的纯 MoonBit 实现：�
 | CRC-16/CCSDS（帧差错控制域 FECF） | CCSDS 132.0-B-3 §4.1.6 | 已实现 |
 | 空间包：主头、整包解析与构造 | CCSDS 133.0-B-2 §4.1 | 已实现 |
 | 包序列计数跟踪、分段重组、按 APID 分发 | CCSDS 133.0-B-2 §4.3 | 已实现 |
-| CUC 与 CDS 时间码 | CCSDS 301.0-B-4 | 计划中 |
+| CUC 与 CDS 时间码：解析、构造、换算 | CCSDS 301.0-B-4 §3.1–§3.3、附录 A | 已实现 |
+| CCS 时间码 | CCSDS 301.0-B-4 §3.4 | 计划中 |
 | TM 传输帧：解析、验收、拆包 | CCSDS 132.0-B-3 | 计划中 |
 | 字节流帧同步与解帧（ASM `1ACFFC1D`） | CCSDS 132.0-B-3、131.0-B | 计划中 |
 | 命令行工具 | — | 计划中 |
@@ -76,6 +77,105 @@ try @packet.parse_packet(buffer[:]) catch {
 空闲包（APID 全 1）由 `is_idle()` 识别；`0x7FE` 是普通 APID，不特殊处理。
 
 调试时可以用 `packet.dump()` 得到多行文本：先是十六进制的字节，再是逐个字段的取值。
+
+### 时间码
+
+导入子包 `Mr-Shi123/moonccsds/timecode`（要等下一次发布才会出现在 mooncakes 上）：
+
+```json
+import {
+  "Mr-Shi123/moonccsds/timecode",
+}
+```
+
+CCSDS 301.0-B-4 的时间码由可选的 P 域（说明格式）和 T 域（时间值）组成。本库解析 CUC 和 CDS 两种，`decode` 返回时间码和它占用的字节数。
+
+CUC 是从历元起的基本时间计数，再加一段二进制小数；基本时间 1–7 字节，小数 0–10 字节。P 域说明两者的长度，以及历元是标准的 1958-01-01 还是机构自定义的：
+
+```moonbit
+// 二级头里的 7 字节 CUC 时间码。P 域 0x1E 说明：历元是 1958-01-01，
+// 基本时间 4 字节，小数 2 字节。
+let (stamp, consumed) = @timecode.CucTime::decode(b"\x1E\x00\x00\x30\x39\x80\x00"[:])
+assert_eq(consumed, 7)
+assert_eq(stamp.basic, 12345UL)
+assert_eq(stamp.fractional, b"\x80\x00")
+assert_eq(stamp.to_milliseconds_since_epoch(), 12345500L)
+println(stamp)
+```
+
+```text
+CUC 1958-01-01T03:25:45.500 TAI
+```
+
+CUC 以 TAI 为基准，本库不内置闰秒表：换算到 Unix 时间和日历日期时，由调用方给出当时的 TAI − UTC 偏移（2017 年以来是 37 秒）：
+
+```moonbit
+let (cuc, _) = @timecode.CucTime::decode(b"\x1E\x00\x00\x30\x39\x80\x00"[:])
+assert_eq(cuc.to_unix_milliseconds(tai_minus_utc_seconds=37), -378678891500L)
+assert_eq(cuc.to_civil_date(tai_minus_utc_seconds=37).to_string(), "1958-01-01")
+```
+
+CDS 是从历元起的天数（16 或 24 位）、当日毫秒（32 位），以及可选的子毫秒段（16 或 32 位，表示一毫秒的二进制小数）。它以 UTC 为基准，每天按 86400 秒算：
+
+```moonbit
+// P 域 0x41 说明：历元是 1958-01-01，日段 16 位，子毫秒段 16 位。
+let (cds, _) = @timecode.CdsTime::decode(b"\x41\x11\x1F\x05\x26\x58\x18\x80\x00"[:])
+assert_eq(cds.day, 4383U)
+assert_eq(cds.ms_of_day, 86399000U)
+assert_eq(cds.submilliseconds, 0x8000U)
+assert_eq(cds.to_unix_milliseconds(), 86399000L)
+assert_eq(cds.to_unix_nanoseconds(), 86399000500000L)
+println(cds)
+```
+
+```text
+CDS 1970-01-01T23:59:59.000 + 0x8000/0x10000 ms UTC
+```
+
+正闰秒那一秒的当日毫秒是 86,400,000–86,400,999，超出附录 A 的默认上限。知道当天有闰秒时放宽上限才会接受它；换算成 Unix 时间后，它落在下一天的第一秒：
+
+```moonbit
+// 1970-01-01 23:59:60.000，一个假想的闰秒。
+let leap = b"\x40\x11\x1F\x05\x26\x5C\x00"
+try @timecode.CdsTime::decode(leap[:]) catch {
+  err => println(err)
+} noraise {
+  _ => println("accepted without the relaxed limit")
+}
+let (at_leap, _) = @timecode.CdsTime::decode(
+  leap[:],
+  max_ms_of_day=@timecode.MAX_MS_OF_DAY_LEAP,
+)
+assert_eq(at_leap.to_unix_milliseconds(), 86400000L)
+println(at_leap)
+```
+
+```text
+time code: 86400000 milliseconds of day, 86399999 at most
+CDS 1970-01-01T23:59:60.000 UTC
+```
+
+发送侧用 `new` 从各字段构造时间码，`encode` 得到字节。省略 P 域时，布局由调用方给出：
+
+```moonbit
+let layout = @timecode.CucLayout::new(basic_octets=4, fractional_octets=2)
+let encoded = @timecode.CucTime::new(
+  layout~,
+  basic=12345UL,
+  fractional=b"\x80\x00",
+).encode()
+assert_eq(encoded, b"\x1E\x00\x00\x30\x39\x80\x00")
+
+// 布局已知、不带 P 域的时间码：只剩 T 域的 6 个字节。
+let (bare, consumed) = @timecode.CucTime::decode(
+  b"\x00\x00\x30\x39\x80\x00"[:],
+  layout~,
+)
+assert_eq(consumed, 6)
+assert_eq(bare.basic, 12345UL)
+```
+
+解析失败时抛出 `TimecodeError`：字节不够是 `TooShort`，时间码标识不是 CUC 或 CDS 是 `UnknownTimeCode`，子毫秒段用了保留值是 `ReservedSubmilliseconds`，换算装不下 64 位是 `Overflow`。历元默认是 1958-01-01；P 域只能说明历元是机构自定义的，说不出它的位置，所以这类时间码要再传入 `agency_epoch_unix_millis`（相对 1970-01-01 的毫秒数），否则抛出 `AgencyEpochRequired`。换算全程用整数，小数部分截断，不回绕；解码后再编码得到原来的字节，连 P 域把长度分在两个字节的哪一种写法都保持不变。
 
 ### 序列计数、分段重组与按 APID 分发
 
@@ -193,6 +293,7 @@ parsed 16 octets
        space packet of 16 octets: pvn=0 type=telemetry secondary_header=true apid=66 flags=unsegmented sequence_count=7 data_length=9 total=16 idle=false
 data field      1e000030398000102030
 user data field 102030
+time stamp      CUC 1958-01-01T03:25:45.500 TAI
 ```
 
 ## 测试
@@ -201,7 +302,7 @@ user data field 102030
 moon test --target all
 ```
 
-67 个测试在四个后端上都通过。与 Python 参考实现 [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0 做了差分对照：1,000 组空间包头的解码和编码、200 个完整包的解析和重建都逐字节一致，序列计数器的 100 段输出（3,911 个取值）也一致。另有性质测试：随机载荷随机切成 1 到 12 段，逐段组成真实的包再解析、重组，1,000 轮全部与原数据一致。向量由 `tools/` 下的脚本生成，随机种子固定，所以每次生成结果相同。
+106 个测试在四个后端上都通过。与 Python 参考实现 [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0 做了差分对照：1,000 组空间包头的解码和编码、200 个完整包的解析和重建都逐字节一致，序列计数器的 100 段输出（3,911 个取值）也一致；1,000 个 CDS 时间码（7 字节形式）的解析和换算一致，反过来由本库构造的 1,000 个 CDS 时间码，参考实现也都解出相同的日和当日毫秒。参考实现把 1970 年之前的当日时间从当天零点里减掉，所以差分向量只取 1970 年之后的日期，更早的时间用手算向量测试。参考实现不支持 CUC，改用 Python 整数运算独立计算 500 个 CUC 时间码（覆盖全部 77 种布局）的换算结果做对照。另有性质测试：随机载荷随机切成 1 到 12 段，逐段组成真实的包再解析、重组，1,000 轮全部与原数据一致；随机字节串解析时要么报错、要么能原样再编码，CUC 和 CDS 各 20,000 轮。向量由 `tools/` 下的脚本生成，随机种子固定，所以每次生成结果相同。
 
 ## 开发
 
