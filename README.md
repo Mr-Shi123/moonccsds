@@ -4,7 +4,7 @@
 
 CCSDS 空间包、TM 遥测传输帧和星载时间码的纯 MoonBit 实现：从原始字节流中同步并解出遥测帧、提取空间包。核心代码只做纯计算，不含文件和网络 I/O，不依赖第三方库，native、wasm、wasm-gc、js 四个后端都能构建和测试。
 
-> **状态：开发中。** CRC-16/CCSDS、空间包、包的序列计数跟踪、分段重组和分发，CUC、CDS 和 CCS 时间码，以及 TM 传输帧的结构和解析已经完成，并与参考实现或独立计算做了差分对照；标为"计划中"的部分还不能用。已实现的功能都在仓库的 `main` 分支上；mooncakes 上的 0.1.0 只含 CRC-16 和空间包，其余要等下一次发布。
+> **状态：开发中。** CRC-16/CCSDS、空间包、包的序列计数跟踪、分段重组和分发，CUC、CDS 和 CCS 时间码，TM 传输帧的结构和解析，以及帧验收、帧计数跟踪和接收器已经完成，并与参考实现或独立计算做了差分对照；标为"计划中"的部分还不能用。已实现的功能都在仓库的 `main` 分支上；mooncakes 上的 0.1.0 只含 CRC-16 和空间包，其余要等下一次发布。
 
 ## 功能状态
 
@@ -15,7 +15,8 @@ CCSDS 空间包、TM 遥测传输帧和星载时间码的纯 MoonBit 实现：�
 | 包序列计数跟踪、分段重组、按 APID 分发 | CCSDS 133.0-B-2 §4.3 | 已实现 |
 | CUC、CDS、CCS 时间码：解析、构造、换算 | CCSDS 301.0-B-4 §3.1–§3.4、附录 A | 已实现 |
 | TM 传输帧：帧头、管理参数、帧解析与构造、OID 伪随机序列 | CCSDS 132.0-B-3 §4.1、§5.1–§5.3、附录 D | 已实现 |
-| TM 传输帧：帧验收、计数连续性、虚拟信道解复用、拆包 | CCSDS 132.0-B-3 §4.3 | 计划中 |
+| TM 帧验收、帧计数跟踪、虚拟信道解复用、接收器与统计 | CCSDS 132.0-B-3 §4.3、§5 | 已实现 |
+| TM 帧内拆包与组帧 | CCSDS 132.0-B-3 §4.2、§4.3.2 | 计划中 |
 | 字节流帧同步与解帧（ASM `1ACFFC1D`） | CCSDS 132.0-B-3、131.0-B | 计划中 |
 | 命令行工具 | — | 计划中 |
 
@@ -393,6 +394,72 @@ assert_eq(built, b"\x12\x32\x10\x20\x18\x00\x01\x02\x03\x21\xA4")
 
 调试时 `frame.dump()` 给出多行文本：先是每行 8 字节的十六进制，再是主头各字段，以及各部分在帧里的位置和长度。
 
+### 帧验收、帧计数与接收器
+
+标准的接收端分成几级功能（132.0-B-3 §4.3）：全帧接收校验 CRC，主信道解复用检查传输帧版本号和航天器标识，虚拟信道解复用检查虚拟信道标识，虚拟信道接收再按管理参数拆出各部分。`FrameAcceptor` 按这个顺序看一帧，报告最先发现的问题。管理参数说明这条物理信道上有哪些航天器、每个航天器用哪些虚拟信道（表 5-1、表 5-2）：
+
+```moonbit
+let config = @tm.TmFrameConfig::new(
+  channel=@tm.TmPhysicalChannel::new(frame_length=11),
+)
+let acceptor = @tm.FrameAcceptor::new(config~).with_master_channel(
+  scid=0x123,
+  vcids=[1, 3],
+)
+// 航天器 0x123 的虚拟信道 1：放行。
+let frame = acceptor.accept(b"\x12\x32\x10\x20\x18\x00\x01\x02\x03\x21\xA4"[:])
+assert_eq(frame.header.vcid, 1)
+// 虚拟信道 2 没有登记：拒绝，并说明原因。
+try
+  acceptor.accept(b"\x12\x34\x10\x20\x18\x00\x01\x02\x03\xA1\x6F"[:])
+catch {
+  err => println(err)
+} noraise {
+  _ => println("handed on")
+}
+```
+
+```text
+tm frame: virtual channel 2 is not one spacecraft 291 uses
+```
+
+拒绝的原因都是 `TmFrameError`：`TooShort`、`CrcMismatch`、`BadVersion`、`UnknownScid`、`UnknownVcid`，以及解析一帧时的那几种（二级头不合法、与管理参数不符等）。新建立的验收器不认识任何航天器，所有帧都按 `UnknownScid` 拒绝；再调 `with_master_channel` 登记航天器和它的虚拟信道，`with_vc` 给其中某个虚拟信道单独设置管理参数。
+
+`TmReceiver` 把验收、帧计数和统计串起来。每推入一帧，返回一组事件：被拒绝的帧给出 `FrameRejected` 和原因；放行的帧先报告帧计数里的异常（`FrameCount`），再给出 `FrameAccepted`，然后是它带的各部分，即 `SecondaryHeader`、`Ocf`、`OidFrame` 或 `VcaSdu`：
+
+```moonbit
+let acceptor = @tm.FrameAcceptor::new(
+  config=@tm.TmFrameConfig::new(
+    channel=@tm.TmPhysicalChannel::new(frame_length=11),
+  ),
+).with_master_channel(scid=0x123, vcids=[1, 3])
+let receiver = @tm.TmReceiver::new(acceptor~)
+let frames = [
+  b"\x12\x32\x10\x20\x18\x00\x01\x02\x03\x21\xA4",
+  b"\x12\x32\x12\x22\x18\x00\x01\x02\x03\xCA\x07",
+  b"\x12\x32\x10\x20\x18\x00\x01\x02\x83\x21\xA4",
+]
+for wire in frames {
+  for event in receiver.push_frame(wire[:]) {
+    println(event)
+  }
+}
+println(receiver.stats())
+```
+
+```text
+accepted: tm transfer frame of 11 octets: tfvn=0 scid=291 vcid=1 ocf=false mc_count=16 vc_count=32 secondary_header=false sync=false packet_order=false segment_length_id=3 fhp=0 data field 3 octets
+frame count of master channel of spacecraft 291: gap: expected 17, got 18, 1 lost
+frame count of virtual channel 1 of spacecraft 291: gap: expected 33, got 34, 1 lost
+accepted: tm transfer frame of 11 octets: tfvn=0 scid=291 vcid=1 ocf=false mc_count=18 vc_count=34 secondary_header=false sync=false packet_order=false segment_length_id=3 fhp=0 data field 3 octets
+rejected: tm frame: the frame error control field holds 0x21a4, the CRC of the frame is 0xb02c
+3 frames of 33 octets: 2 handed on, 1 refused, 1 of those with a wrong frame error control field
+```
+
+第二帧的两个帧计数各跳了一格，所以主信道和虚拟信道 1 各报丢了一帧；第三帧的 FECF 不对，在计数之前就被拒绝。
+
+主信道帧计数和虚拟信道帧计数都模 256 循环，各由一个 `FrameCountTracker` 跟踪。它报告 `InOrder`、`Gap{expected, got, lost}`、`Duplicate`、`OutOfOrder` 或 `Resync`；从 255 到 0 不算异常。计数只有 8 位，分不清"丢了很多帧"和"计数器被重置"：从 202 跳到 0，报告的是丢了 53 帧。空闲帧（OID 帧）同样计数。`TmStats` 记录帧数、字节数、被拒绝的帧数和其中 FECF 不对的帧数，以及每个主信道、每个虚拟信道的帧数和首末帧计数。事件里的字节是推入的缓冲的视图，缓冲不改才能继续使用。
+
 ### CRC-16/CCSDS
 
 ```json
@@ -439,7 +506,7 @@ time stamp      CUC 1958-01-01T03:25:45.500 TAI
 moon test --target all
 ```
 
-169 个测试在四个后端上都通过。与 Python 参考实现 [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0 做了差分对照：1,000 组空间包头的解码和编码、200 个完整包的解析和重建都逐字节一致，序列计数器的 100 段输出（3,911 个取值）也一致；1,000 个 CDS 时间码（7 字节形式）的解析和换算一致，反过来由本库构造的 1,000 个 CDS 时间码，参考实现也都解出相同的日和当日毫秒。参考实现把 1970 年之前的当日时间从当天零点里减掉，所以差分向量只取 1970 年之后的日期，更早的时间用手算向量测试。参考实现不支持 CUC 和 CCS：500 个 CUC 时间码（覆盖全部 77 种布局）的换算结果用 Python 整数运算独立计算，500 个 CCS 时间码（两种历法变体、7 种分辨率，年份从 1 到 9999）用 Python 标准库的日历 `datetime` 独立换算，都做了对照。TM 传输帧与参考实现的 `TmTransferFrame` 对照 1,000 帧，主头的每个字段，以及二级头、数据域、OCF、FECF 的位置和长度都一致；其中 200 帧随机翻转了 1 到 3 位，两边都拒绝，305 个截断前缀两边也都拒绝。反过来由本库构造的 300 帧，参考实现解出相同的字段，并重新打包成同样的字节。参考实现在几处比标准宽松：不看传输帧版本号和保留位，接受版本不是 `00` 或长度字段为 0 的二级头，不检查数据域是否为空，截断的帧在没有 FECF 的信道上照样接受。本库按标准拒绝这些帧，这样的 20 帧作为分歧向量入库。另有性质测试：随机载荷随机切成 1 到 12 段，逐段组成真实的包再解析、重组，1,000 轮全部与原数据一致；随机字节串解析时要么报错、要么能原样再编码，CUC、CDS 和 CCS 各 20,000 轮；TM 传输帧用 20,000 组随机字节解析，解出的帧各个访问器给出的都是布局所指的字节，再随机翻转一位后 FECF 校验失败。向量由 `tools/` 下的脚本生成，随机种子固定，所以每次生成结果相同。
+198 个测试在四个后端上都通过。与 Python 参考实现 [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0 做了差分对照：1,000 组空间包头的解码和编码、200 个完整包的解析和重建都逐字节一致，序列计数器的 100 段输出（3,911 个取值）也一致；1,000 个 CDS 时间码（7 字节形式）的解析和换算一致，反过来由本库构造的 1,000 个 CDS 时间码，参考实现也都解出相同的日和当日毫秒。参考实现把 1970 年之前的当日时间从当天零点里减掉，所以差分向量只取 1970 年之后的日期，更早的时间用手算向量测试。参考实现不支持 CUC 和 CCS：500 个 CUC 时间码（覆盖全部 77 种布局）的换算结果用 Python 整数运算独立计算，500 个 CCS 时间码（两种历法变体、7 种分辨率，年份从 1 到 9999）用 Python 标准库的日历 `datetime` 独立换算，都做了对照。TM 传输帧与参考实现的 `TmTransferFrame` 对照 1,000 帧，主头的每个字段，以及二级头、数据域、OCF、FECF 的位置和长度都一致；其中 200 帧随机翻转了 1 到 3 位，两边都拒绝，305 个截断前缀两边也都拒绝。反过来由本库构造的 300 帧，参考实现解出相同的字段，并重新打包成同样的字节。参考实现在几处比标准宽松：不看传输帧版本号和保留位，接受版本不是 `00` 或长度字段为 0 的二级头，不检查数据域是否为空，截断的帧在没有 FECF 的信道上照样接受。本库按标准拒绝这些帧，这样的 20 帧作为分歧向量入库。另有性质测试：随机载荷随机切成 1 到 12 段，逐段组成真实的包再解析、重组，1,000 轮全部与原数据一致；随机字节串解析时要么报错、要么能原样再编码，CUC、CDS 和 CCS 各 20,000 轮；TM 传输帧用 20,000 组随机字节解析，解出的帧各个访问器给出的都是布局所指的字节，再随机翻转一位后 FECF 校验失败。验收器的判定顺序逐条对照标准的条款；帧计数跟踪器用 300 段随机计数流与一个只凭列表独立写出的判定逐个核对；200 段带丢帧的帧流里，接收器各信道报告的丢失数与实际丢弃数相符。这些对照还查出帧计数跟踪器和包序列跟踪器的一个共同缺陷：判定对端重置之后，它们会把之前收到的计数全部忘掉，紧跟其后的重复帧被报成乱序。两处都已修正，并各有一个回归测试。向量由 `tools/` 下的脚本生成，随机种子固定，所以每次生成结果相同。
 
 ## 开发
 

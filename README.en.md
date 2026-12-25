@@ -4,7 +4,7 @@
 
 CCSDS space packets, TM transfer frames and on-board time codes in pure MoonBit: synchronize a raw byte stream, decode the telemetry frames and extract the space packets they carry. The core is pure computation with no file or network I/O and no third-party dependencies, and builds and tests on the native, wasm, wasm-gc and js backends.
 
-> **Status: under development.** CRC-16/CCSDS, space packets, sequence count tracking, segment reassembly and routing of packets, the CUC, CDS and CCS time codes, and the structure and parsing of TM transfer frames are complete and cross-checked against a reference implementation or an independent calculation; the parts marked "planned" below are not usable yet. Everything implemented is on the `main` branch of the repository; version 0.1.0 on mooncakes holds CRC-16 and space packets only, the rest follows with the next release.
+> **Status: under development.** CRC-16/CCSDS, space packets, sequence count tracking, segment reassembly and routing of packets, the CUC, CDS and CCS time codes, the structure and parsing of TM transfer frames, and frame acceptance, frame count tracking and the receiver are complete and cross-checked against a reference implementation or an independent calculation; the parts marked "planned" below are not usable yet. Everything implemented is on the `main` branch of the repository; version 0.1.0 on mooncakes holds CRC-16 and space packets only, the rest follows with the next release.
 
 ## Feature status
 
@@ -15,7 +15,8 @@ CCSDS space packets, TM transfer frames and on-board time codes in pure MoonBit:
 | Packet sequence count tracking, segment reassembly, routing by APID | CCSDS 133.0-B-2 §4.3 | Implemented |
 | CUC, CDS and CCS time codes: parsing, building, conversion | CCSDS 301.0-B-4 §3.1–§3.4, Annex A | Implemented |
 | TM transfer frames: header, managed parameters, frame parsing and building, OID pseudo-random sequence | CCSDS 132.0-B-3 §4.1, §5.1–§5.3, Annex D | Implemented |
-| TM transfer frames: acceptance checks, count continuity, virtual channel demultiplexing, packet extraction | CCSDS 132.0-B-3 §4.3 | Planned |
+| TM frame acceptance, frame count tracking, virtual channel demultiplexing, receiver and statistics | CCSDS 132.0-B-3 §4.3, §5 | Implemented |
+| Packet extraction from TM frames, and framing | CCSDS 132.0-B-3 §4.2, §4.3.2 | Planned |
 | Byte-stream frame synchronization (ASM `1ACFFC1D`) | CCSDS 132.0-B-3, 131.0-B | Planned |
 | Command-line tool | — | Planned |
 
@@ -394,6 +395,72 @@ assert_eq(built, b"\x12\x32\x10\x20\x18\x00\x01\x02\x03\x21\xA4")
 
 For debugging, `frame.dump()` returns a multi-line text: the octets in hexadecimal, eight to a line, then the fields of the primary header and the position and length of each part of the frame.
 
+### Frame acceptance, frame counts and the receiver
+
+The receiving end of the standard is a stack of functions (132.0-B-3 §4.3): all frames reception checks the CRC, master channel demultiplexing checks the transfer frame version number and the spacecraft identifier, virtual channel demultiplexing checks the virtual channel identifier, and virtual channel reception takes the frame apart as the managed parameters say. `FrameAcceptor` looks at a frame in that order and reports the first thing that is wrong with it. Management says which spacecraft have a master channel on the physical channel and which virtual channels each of them uses (tables 5-1 and 5-2):
+
+```moonbit
+let config = @tm.TmFrameConfig::new(
+  channel=@tm.TmPhysicalChannel::new(frame_length=11),
+)
+let acceptor = @tm.FrameAcceptor::new(config~).with_master_channel(
+  scid=0x123,
+  vcids=[1, 3],
+)
+// Virtual channel 1 of spacecraft 0x123: handed on.
+let frame = acceptor.accept(b"\x12\x32\x10\x20\x18\x00\x01\x02\x03\x21\xA4"[:])
+assert_eq(frame.header.vcid, 1)
+// Virtual channel 2 is not registered: refused, and the reason is given.
+try
+  acceptor.accept(b"\x12\x34\x10\x20\x18\x00\x01\x02\x03\xA1\x6F"[:])
+catch {
+  err => println(err)
+} noraise {
+  _ => println("handed on")
+}
+```
+
+```text
+tm frame: virtual channel 2 is not one spacecraft 291 uses
+```
+
+A frame is refused with a `TmFrameError`: `TooShort`, `CrcMismatch`, `BadVersion`, `UnknownScid`, `UnknownVcid`, or one of the reasons parsing gives (a secondary header the standard does not define, flags that disagree with the managed parameters, and so on). A new acceptor knows no spacecraft and refuses every frame with `UnknownScid`; `with_master_channel` registers a spacecraft and its virtual channels, and `with_vc` gives the settings of one virtual channel of one spacecraft.
+
+`TmReceiver` puts acceptance, the frame counts and the statistics together. Each frame given returns one array of events: a refused frame gives `FrameRejected` with the reason; a frame handed on first reports what is wrong with its frame counts (`FrameCount`), then gives `FrameAccepted`, then the parts it carries, `SecondaryHeader`, `Ocf`, `OidFrame` or `VcaSdu`:
+
+```moonbit
+let acceptor = @tm.FrameAcceptor::new(
+  config=@tm.TmFrameConfig::new(
+    channel=@tm.TmPhysicalChannel::new(frame_length=11),
+  ),
+).with_master_channel(scid=0x123, vcids=[1, 3])
+let receiver = @tm.TmReceiver::new(acceptor~)
+let frames = [
+  b"\x12\x32\x10\x20\x18\x00\x01\x02\x03\x21\xA4",
+  b"\x12\x32\x12\x22\x18\x00\x01\x02\x03\xCA\x07",
+  b"\x12\x32\x10\x20\x18\x00\x01\x02\x83\x21\xA4",
+]
+for wire in frames {
+  for event in receiver.push_frame(wire[:]) {
+    println(event)
+  }
+}
+println(receiver.stats())
+```
+
+```text
+accepted: tm transfer frame of 11 octets: tfvn=0 scid=291 vcid=1 ocf=false mc_count=16 vc_count=32 secondary_header=false sync=false packet_order=false segment_length_id=3 fhp=0 data field 3 octets
+frame count of master channel of spacecraft 291: gap: expected 17, got 18, 1 lost
+frame count of virtual channel 1 of spacecraft 291: gap: expected 33, got 34, 1 lost
+accepted: tm transfer frame of 11 octets: tfvn=0 scid=291 vcid=1 ocf=false mc_count=18 vc_count=34 secondary_header=false sync=false packet_order=false segment_length_id=3 fhp=0 data field 3 octets
+rejected: tm frame: the frame error control field holds 0x21a4, the CRC of the frame is 0xb02c
+3 frames of 33 octets: 2 handed on, 1 refused, 1 of those with a wrong frame error control field
+```
+
+The second frame skipped one count on both frame counts, so the master channel and virtual channel 1 each report a frame lost; the frame error control field of the third is wrong, so it is refused before anything is counted.
+
+The master channel frame count and the virtual channel frame count both run modulo 256, each followed by a `FrameCountTracker`. It reports `InOrder`, `Gap{expected, got, lost}`, `Duplicate`, `OutOfOrder` or `Resync`; the step from 255 to 0 is not an event. The count has only 8 bits, so it cannot tell many lost frames from a counter that was set back: a jump from 202 to 0 is reported as 53 frames lost. Idle frames (OID frames) are counted like any other. `TmStats` holds the number of frames and octets, the frames refused and among them those with a wrong frame error control field, and for each master channel and each virtual channel the frames and the first and last frame counts. The octets in an event are a view of the buffer the frame was given in; leave the buffer alone for as long as they are used.
+
 ### CRC-16/CCSDS
 
 ```json
@@ -440,7 +507,7 @@ time stamp      CUC 1958-01-01T03:25:45.500 TAI
 moon test --target all
 ```
 
-169 tests pass on all four backends. The code is cross-checked against the Python reference implementation [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0: decoding and encoding of 1,000 space packet headers, parsing and rebuilding of 200 complete packets, and the output of the sequence counter over 100 runs (3,911 counts) all agree; so do the parsing and conversions of 1,000 CDS time codes (seven-octet form), and of 1,000 CDS time codes built by this library, which the reference implementation reads back to the same day and milliseconds of day. The reference implementation subtracts the time of day from the start of the day for dates before 1970, so the differential vectors stay on or after 1970-01-01 and earlier times are covered by hand-computed vectors. It supports neither CUC nor CCS: the conversions of 500 CUC time codes (covering all 77 layouts) are compared with a second, independent calculation in Python integers, and 500 CCS time codes (both calendar variations, all seven resolutions, years 1 to 9999) with the calendar of Python's `datetime`. The parsing of TM transfer frames agrees with the reference implementation's `TmTransferFrame` on 1,000 frames: every field of the primary header, and the position and length of the secondary header, the data field, the OCF and the FECF. Of 200 of those frames with one to three bits flipped at random, both refuse every one, as they do every one of 305 truncated prefixes. In the other direction, the reference implementation reads 300 frames built by this library to the same fields and packs them back to the same octets. It is looser than the standard in a few places: it ignores the transfer frame version number and the reserved bits, accepts a secondary header of another version or with a length field of 0, does not check that there is a data field, and accepts a truncated frame on a channel without an FECF. This library refuses such frames as the standard asks; 20 of them are kept as vectors of the disagreement. There is also a property test: a random payload is cut into 1 to 12 segments, each sent as a real packet and parsed again, and put back together; 1,000 rounds all return the original payload. Random octets either fail to parse or encode back to the same bytes, 20,000 rounds each for CUC, CDS and CCS. 20,000 random octet strings are parsed as TM frames as well: every accessor of a frame that parses gives the octets its layout names, and one bit flipped at random makes the FECF check fail. The vectors come from the scripts in `tools/` with a fixed random seed, so they regenerate identically.
+198 tests pass on all four backends. The code is cross-checked against the Python reference implementation [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0: decoding and encoding of 1,000 space packet headers, parsing and rebuilding of 200 complete packets, and the output of the sequence counter over 100 runs (3,911 counts) all agree; so do the parsing and conversions of 1,000 CDS time codes (seven-octet form), and of 1,000 CDS time codes built by this library, which the reference implementation reads back to the same day and milliseconds of day. The reference implementation subtracts the time of day from the start of the day for dates before 1970, so the differential vectors stay on or after 1970-01-01 and earlier times are covered by hand-computed vectors. It supports neither CUC nor CCS: the conversions of 500 CUC time codes (covering all 77 layouts) are compared with a second, independent calculation in Python integers, and 500 CCS time codes (both calendar variations, all seven resolutions, years 1 to 9999) with the calendar of Python's `datetime`. The parsing of TM transfer frames agrees with the reference implementation's `TmTransferFrame` on 1,000 frames: every field of the primary header, and the position and length of the secondary header, the data field, the OCF and the FECF. Of 200 of those frames with one to three bits flipped at random, both refuse every one, as they do every one of 305 truncated prefixes. In the other direction, the reference implementation reads 300 frames built by this library to the same fields and packs them back to the same octets. It is looser than the standard in a few places: it ignores the transfer frame version number and the reserved bits, accepts a secondary header of another version or with a length field of 0, does not check that there is a data field, and accepts a truncated frame on a channel without an FECF. This library refuses such frames as the standard asks; 20 of them are kept as vectors of the disagreement. There is also a property test: a random payload is cut into 1 to 12 segments, each sent as a real packet and parsed again, and put back together; 1,000 rounds all return the original payload. Random octets either fail to parse or encode back to the same bytes, 20,000 rounds each for CUC, CDS and CCS. 20,000 random octet strings are parsed as TM frames as well: every accessor of a frame that parses gives the octets its layout names, and one bit flipped at random makes the FECF check fail. The order in which the acceptor refuses a frame is checked clause by clause against the standard; the frame count tracker is compared, on 300 random streams of counts, with a second judge written from lists alone; and in 200 streams of frames with losses, the frames the receiver reports lost on each channel add up to the frames that were dropped. These comparisons also brought to light a defect the frame count tracker and the packet sequence tracker shared: after they took the sender for restarted, they forgot every count received before, and a repeated frame that followed was reported as late. Both are fixed, each with a regression test. The vectors come from the scripts in `tools/` with a fixed random seed, so they regenerate identically.
 
 ## Development
 
