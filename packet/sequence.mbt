@@ -161,13 +161,27 @@ pub fn SequenceTracker::reset(self : SequenceTracker) -> Unit {
 }
 
 ///|
-/// Moves the reference to `count` and forgets the counts that fall out of the
-/// window behind it.
+/// Moves the reference to `count` and forgets the received counts that are
+/// not within the window behind it.
 fn SequenceTracker::advance(self : SequenceTracker, count : Int32) -> Unit {
   let state = self.state
   let distance = wrap(count - state.last)
-  for i in 1..<=distance {
-    clear(state, wrap(state.last - self.max_gap + i))
+  if distance <= self.max_gap {
+    // The reference moved ahead: the counts that fell out of the window
+    // behind it are forgotten.
+    for i in 1..<=distance {
+      clear(state, wrap(state.last - self.max_gap + i))
+    }
+  } else {
+    // The reference went back, within reach or out of it: of the counts that
+    // were received, those not within reach behind the new reference are
+    // forgotten.
+    for i in 0..<=self.max_gap {
+      let received = wrap(state.last - i)
+      if wrap(count - received) > self.max_gap {
+        clear(state, received)
+      }
+    }
   }
   state.last = count
   mark(state, count)
