@@ -6,11 +6,17 @@ import {
 }
 
 // Values
+pub const DEFAULT_MAX_GAP : Int32 = 128
+
 pub const FECF_LENGTH : Int32 = 2
 
 pub const FHP_NO_START : Int32 = 0x7FF
 
 pub const FHP_OID : Int32 = 0x7FE
+
+pub const FRAME_COUNT_MODULUS : Int32 = 256
+
+pub const MAX_FRAME_GAP : Int32 = 128
 
 pub const MAX_FRAME_LENGTH : Int32 = 2048
 
@@ -37,6 +43,8 @@ pub fn build_tm_frame(header~ : TmFrameHeader, data_field~ : Bytes, config~ : Tm
 pub suberror TmFrameError {
   TooShort(needed~ : Int32, available~ : Int32)
   BadVersion(version~ : Int32)
+  UnknownScid(scid~ : Int32)
+  UnknownVcid(scid~ : Int32, vcid~ : Int32)
   InvalidSecondaryHeader(fault~ : SecondaryHeaderFault)
   InconsistentSecondaryHeader(fault~ : SecondaryHeaderFault)
   InconsistentFlags(fault~ : FlagFault)
@@ -50,6 +58,14 @@ pub fn TmFrameError::to_string(Self) -> String
 pub impl Show for TmFrameError
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum CountChannel {
+  Master(scid~ : Int32)
+  Virtual(scid~ : Int32, vcid~ : Int32)
+}
+pub fn CountChannel::to_string(Self) -> String
+pub impl Show for CountChannel
+
 #derive(Eq, @debug.Debug)
 pub(all) enum FieldPresence {
   Unspecified
@@ -68,6 +84,44 @@ pub(all) enum FlagFault {
 pub fn FlagFault::to_string(Self) -> String
 pub impl Show for FlagFault
 
+pub struct FrameAcceptor {
+  config : TmFrameConfig
+  // private fields
+}
+pub fn FrameAcceptor::accept(Self, BytesView, offset? : Int32) -> TmFrame raise TmFrameError
+pub fn FrameAcceptor::accepts(Self, Int32, Int32) -> Bool
+pub fn FrameAcceptor::config_for(Self, Int32) -> TmFrameConfig?
+pub fn FrameAcceptor::knows_scid(Self, Int32) -> Bool
+pub fn FrameAcceptor::new(config~ : TmFrameConfig) -> Self
+pub fn FrameAcceptor::scids(Self) -> Array[Int32]
+pub fn FrameAcceptor::to_string(Self) -> String
+pub fn FrameAcceptor::vcids(Self, Int32) -> Array[Int32]
+pub fn FrameAcceptor::with_master_channel(Self, scid~ : Int32, vcids~ : Array[Int32]) -> Self raise TmFrameError
+pub fn FrameAcceptor::with_vc(Self, scid~ : Int32, vcid~ : Int32, settings~ : TmVcSettings) -> Self raise TmFrameError
+pub impl Show for FrameAcceptor
+
+#derive(Eq, @debug.Debug)
+pub(all) enum FrameCountEvent {
+  InOrder
+  Gap(expected~ : Int32, got~ : Int32, lost~ : Int32)
+  Duplicate
+  OutOfOrder
+  Resync
+}
+pub fn FrameCountEvent::to_string(Self) -> String
+pub impl Show for FrameCountEvent
+
+pub struct FrameCountTracker {
+  max_gap : Int32
+  // private fields
+}
+pub fn FrameCountTracker::last(Self) -> Int32
+pub fn FrameCountTracker::new(max_gap? : Int32) -> Self raise TmFrameError
+pub fn FrameCountTracker::observe(Self, Int32) -> FrameCountEvent
+pub fn FrameCountTracker::reset(Self) -> Unit
+pub fn FrameCountTracker::to_string(Self) -> String
+pub impl Show for FrameCountTracker
+
 #derive(Eq, @debug.Debug)
 pub(all) struct FrameLayout {
   secondary_header_length : Int32
@@ -82,6 +136,15 @@ pub fn FrameLayout::ocf_range(Self) -> (Int32, Int32)?
 pub fn FrameLayout::secondary_header_range(Self) -> (Int32, Int32)
 pub fn FrameLayout::to_string(Self) -> String
 pub impl Show for FrameLayout
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MasterChannelStats {
+  scid : Int32
+  frames : Int64
+  first_count : Int32
+  last_count : Int32
+  virtual_channels : Array[VirtualChannelStats]
+}
 
 pub struct OcfReport {
   is_type_2_report : Bool
@@ -110,6 +173,18 @@ pub(all) enum SecondaryHeaderFault {
 }
 pub fn SecondaryHeaderFault::to_string(Self) -> String
 pub impl Show for SecondaryHeaderFault
+
+pub(all) enum TmEvent {
+  FrameAccepted(frame~ : TmFrame)
+  FrameRejected(reason~ : TmFrameError)
+  FrameCount(channel~ : CountChannel, event~ : FrameCountEvent)
+  SecondaryHeader(scid~ : Int32, vcid~ : Int32, data~ : BytesView)
+  Ocf(scid~ : Int32, vcid~ : Int32, report~ : OcfReport)
+  OidFrame(scid~ : Int32, vcid~ : Int32)
+  VcaSdu(scid~ : Int32, vcid~ : Int32, data~ : BytesView)
+}
+pub fn TmEvent::to_string(Self) -> String
+pub impl Show for TmEvent
 
 pub struct TmFrame {
   header : TmFrameHeader
@@ -174,6 +249,17 @@ pub fn TmPhysicalChannel::new(frame_length~ : Int32, has_fecf? : Bool, max_frame
 pub fn TmPhysicalChannel::to_string(Self) -> String
 pub impl Show for TmPhysicalChannel
 
+pub struct TmReceiver {
+  acceptor : FrameAcceptor
+  // private fields
+}
+pub fn TmReceiver::new(acceptor~ : FrameAcceptor, max_gap? : Int32) -> Self raise TmFrameError
+pub fn TmReceiver::push_frame(Self, BytesView, offset? : Int32) -> Array[TmEvent]
+pub fn TmReceiver::reset(Self) -> Unit
+pub fn TmReceiver::stats(Self) -> TmStats
+pub fn TmReceiver::to_string(Self) -> String
+pub impl Show for TmReceiver
+
 pub struct TmSecondaryHeader {
   version : Int32
   // private fields
@@ -186,6 +272,18 @@ pub fn TmSecondaryHeader::to_string(Self) -> String
 pub impl Show for TmSecondaryHeader
 
 #derive(Eq, @debug.Debug)
+pub(all) struct TmStats {
+  frames : Int64
+  octets : Int64
+  accepted : Int64
+  rejected : Int64
+  crc_failures : Int64
+  master_channels : Array[MasterChannelStats]
+}
+pub fn TmStats::to_string(Self) -> String
+pub impl Show for TmStats
+
+#derive(Eq, @debug.Debug)
 pub struct TmVcSettings {
   secondary_header : FieldPresence
   secondary_header_length : Int32?
@@ -194,6 +292,14 @@ pub struct TmVcSettings {
 pub fn TmVcSettings::new(secondary_header? : FieldPresence, secondary_header_length? : Int32, ocf? : FieldPresence) -> Self raise TmFrameError
 pub fn TmVcSettings::to_string(Self) -> String
 pub impl Show for TmVcSettings
+
+#derive(Eq, @debug.Debug)
+pub(all) struct VirtualChannelStats {
+  vcid : Int32
+  frames : Int64
+  first_count : Int32
+  last_count : Int32
+}
 
 // Type aliases
 

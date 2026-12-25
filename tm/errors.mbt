@@ -84,6 +84,12 @@ pub suberror TmFrameError {
   /// The transfer frame version number is not binary `00`, the version this
   /// standard defines (132.0-B-3 section 4.1.2.2.2).
   BadVersion(version~ : Int32)
+  /// The spacecraft identifier is not that of a master channel of the physical
+  /// channel, so the frame is discarded (section 4.3.6.3).
+  UnknownScid(scid~ : Int32)
+  /// The virtual channel identifier is not one the frame's master channel
+  /// uses, so the frame is discarded (section 4.3.4.3).
+  UnknownVcid(scid~ : Int32, vcid~ : Int32)
   /// The secondary header is not one the standard defines: another version,
   /// or no data.
   InvalidSecondaryHeader(fault~ : SecondaryHeaderFault)
@@ -120,6 +126,10 @@ fn message(err : TmFrameError) -> String {
       "tm frame: \{available} octets available, \{needed} needed"
     BadVersion(version~) =>
       "tm frame: transfer frame version \{version}, although only 0 is defined"
+    UnknownScid(scid~) =>
+      "tm frame: spacecraft \{scid} is not one of the master channels of this physical channel"
+    UnknownVcid(scid~, vcid~) =>
+      "tm frame: virtual channel \{vcid} is not one spacecraft \{scid} uses"
     InvalidSecondaryHeader(fault~) =>
       "tm frame: invalid secondary header: \{fault}"
     InconsistentSecondaryHeader(fault~) =>

@@ -143,7 +143,22 @@ pub fn TmFrame::parse(
   offset~ : Int32 = 0,
   config~ : TmFrameConfig,
 ) -> TmFrame raise TmFrameError {
-  let frame_length = config.channel.frame_length
+  let (header, bytes) = TmFrame::receive(data, offset~, channel=config.channel)
+  TmFrame::decommute(bytes, header~, config~)
+}
+
+///|
+/// What the All Frames Reception Function and the Master Channel
+/// Demultiplexing Function look at (132.0-B-3 sections 4.3.7 and 4.3.6): the
+/// frame is there in one piece, its frame error control field holds the CRC of
+/// the frame, and its transfer frame version number is the one this standard
+/// defines. Gives the primary header and the octets of the frame.
+fn TmFrame::receive(
+  data : BytesView,
+  offset~ : Int32,
+  channel~ : TmPhysicalChannel,
+) -> (TmFrameHeader, BytesView) raise TmFrameError {
+  let frame_length = channel.frame_length
   guard offset >= 0 && offset <= data.length() - frame_length else {
     raise TooShort(
       needed=frame_length,
@@ -152,12 +167,25 @@ pub fn TmFrame::parse(
   }
   let bytes = data[offset:offset + frame_length]
   let header = TmFrameHeader::decode(bytes)
-  if config.channel.has_fecf {
+  if channel.has_fecf {
     check_frame_error_control(bytes)
   }
   guard header.version == TM_FRAME_VERSION else {
     raise BadVersion(version=header.version)
   }
+  (header, bytes)
+}
+
+///|
+/// What the Virtual Channel Reception Function does with a frame (section
+/// 4.3.3): reads its secondary header and checks that the flags agree with the
+/// managed parameters of its virtual channel. `config` has to be that of the
+/// frame's master channel, on the channel the frame was received on.
+fn TmFrame::decommute(
+  bytes : BytesView,
+  header~ : TmFrameHeader,
+  config~ : TmFrameConfig,
+) -> TmFrame raise TmFrameError {
   let secondary_header_length = if header.secondary_header_flag {
     TmSecondaryHeader::decode(bytes, offset=TM_HEADER_LENGTH).length()
   } else {

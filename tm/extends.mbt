@@ -33,3 +33,24 @@ pub extend OcfReport with Show::{to_string}
 
 ///|
 pub extend TmFrame with Show::{to_string}
+
+///|
+pub extend FrameCountEvent with Show::{to_string}
+
+///|
+pub extend FrameCountTracker with Show::{to_string}
+
+///|
+pub extend FrameAcceptor with Show::{to_string}
+
+///|
+pub extend CountChannel with Show::{to_string}
+
+///|
+pub extend TmEvent with Show::{to_string}
+
+///|
+pub extend TmReceiver with Show::{to_string}
+
+///|
+pub extend TmStats with Show::{to_string}
