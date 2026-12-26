@@ -63,3 +63,6 @@ pub extend ExtractStats with Show::{to_string}
 
 ///|
 pub extend PacketExtractor with Show::{to_string}
+
+///|
+pub extend TmFramer with Show::{to_string}

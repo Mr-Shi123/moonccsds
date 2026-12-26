@@ -287,6 +287,24 @@ pub fn TmFrameHeader::new(scid~ : Int32, vcid? : Int32, first_header_pointer? : 
 pub fn TmFrameHeader::to_string(Self) -> String
 pub impl Show for TmFrameHeader
 
+pub struct TmFramer {
+  config : TmFrameConfig
+  scid : Int32
+  vcid : Int32
+  fill : Byte
+  // private fields
+}
+pub fn TmFramer::built(Self) -> Int64
+pub fn TmFramer::finish(Self, master_count? : Int32) -> Array[Bytes]
+pub fn TmFramer::frame_count(Self) -> Int32
+pub fn TmFramer::idle_frame(Self, master_count? : Int32) -> Bytes
+pub fn TmFramer::master_count(Self) -> Int32
+pub fn TmFramer::new(config~ : TmFrameConfig, scid~ : Int32, vcid~ : Int32, fill? : Byte, secondary_header? : Bytes, ocf? : Bytes, frame_count? : Int32, master_count? : Int32) -> Self raise TmFrameError
+pub fn TmFramer::pending_octets(Self) -> Int32
+pub fn TmFramer::push_packet(Self, BytesView, master_count? : Int32) -> Array[Bytes] raise @packet.PacketError
+pub fn TmFramer::to_string(Self) -> String
+pub impl Show for TmFramer
+
 #derive(Eq, @debug.Debug)
 pub struct TmPhysicalChannel {
   frame_length : Int32
