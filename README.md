@@ -4,7 +4,7 @@
 
 CCSDS 空间包、TM 遥测传输帧和星载时间码的纯 MoonBit 实现：从原始字节流中同步并解出遥测帧、提取空间包。核心代码只做纯计算，不含文件和网络 I/O，不依赖第三方库，native、wasm、wasm-gc、js 四个后端都能构建和测试。
 
-> **状态：开发中。** CRC-16/CCSDS、空间包、包的序列计数跟踪、分段重组和分发，CUC、CDS 和 CCS 时间码，TM 传输帧的结构和解析，以及帧验收、帧计数跟踪和接收器已经完成，并与参考实现或独立计算做了差分对照；标为"计划中"的部分还不能用。已实现的功能都在仓库的 `main` 分支上；mooncakes 上的 0.2.0 包含上面已实现的全部内容。
+> **状态：开发中。** CRC-16/CCSDS、空间包、包的序列计数跟踪、分段重组和分发，CUC、CDS 和 CCS 时间码，TM 传输帧的结构和解析，帧验收、帧计数跟踪和接收器，以及 TM 帧内拆包与组帧已经完成，并与参考实现、独立计算或第二实现做了对照；标为"计划中"的部分还不能用。已实现的功能都在仓库的 `main` 分支上；mooncakes 上的 0.2.0 还不包含 TM 帧内拆包与组帧。
 
 ## 功能状态
 
@@ -16,7 +16,7 @@ CCSDS 空间包、TM 遥测传输帧和星载时间码的纯 MoonBit 实现：�
 | CUC、CDS、CCS 时间码：解析、构造、换算 | CCSDS 301.0-B-4 §3.1–§3.4、附录 A | 已实现 |
 | TM 传输帧：帧头、管理参数、帧解析与构造、OID 伪随机序列 | CCSDS 132.0-B-3 §4.1、§5.1–§5.3、附录 D | 已实现 |
 | TM 帧验收、帧计数跟踪、虚拟信道解复用、接收器与统计 | CCSDS 132.0-B-3 §4.3、§5 | 已实现 |
-| TM 帧内拆包与组帧 | CCSDS 132.0-B-3 §4.2、§4.3.2 | 计划中 |
+| TM 帧内拆包、接收器拆包与组帧 | CCSDS 132.0-B-3 §4.2、§4.3.2 | 已实现 |
 | 字节流帧同步与解帧（ASM `1ACFFC1D`） | CCSDS 132.0-B-3、131.0-B | 计划中 |
 | 命令行工具 | — | 计划中 |
 
@@ -425,7 +425,7 @@ tm frame: virtual channel 2 is not one spacecraft 291 uses
 
 拒绝的原因都是 `TmFrameError`：`TooShort`、`CrcMismatch`、`BadVersion`、`UnknownScid`、`UnknownVcid`，以及解析一帧时的那几种（二级头不合法、与管理参数不符等）。新建立的验收器不认识任何航天器，所有帧都按 `UnknownScid` 拒绝；再调 `with_master_channel` 登记航天器和它的虚拟信道，`with_vc` 给其中某个虚拟信道单独设置管理参数。
 
-`TmReceiver` 把验收、帧计数和统计串起来。每推入一帧，返回一组事件：被拒绝的帧给出 `FrameRejected` 和原因；放行的帧先报告帧计数里的异常（`FrameCount`），再给出 `FrameAccepted`，然后是它带的各部分，即 `SecondaryHeader`、`Ocf`、`OidFrame` 或 `VcaSdu`：
+`TmReceiver` 把验收、帧计数和统计串起来。每推入一帧，返回一组事件：被拒绝的帧给出 `FrameRejected` 和原因；放行的帧先报告帧计数里的异常（`FrameCount`），再给出 `FrameAccepted`，然后是它带的各部分，即 `SecondaryHeader`、`Ocf`、`OidFrame` 或 `VcaSdu`；开了拆包时，承载数据包的帧再给出 `Extraction`（见下一节）：
 
 ```moonbit
 let acceptor = @tm.FrameAcceptor::new(
@@ -459,6 +459,206 @@ rejected: tm frame: the frame error control field holds 0x21a4, the CRC of the f
 第二帧的两个帧计数各跳了一格，所以主信道和虚拟信道 1 各报丢了一帧；第三帧的 FECF 不对，在计数之前就被拒绝。
 
 主信道帧计数和虚拟信道帧计数都模 256 循环，各由一个 `FrameCountTracker` 跟踪。它报告 `InOrder`、`Gap{expected, got, lost}`、`Duplicate`、`OutOfOrder` 或 `Resync`；从 255 到 0 不算异常。计数只有 8 位，分不清"丢了很多帧"和"计数器被重置"：从 202 跳到 0，报告的是丢了 53 帧。空闲帧（OID 帧）同样计数。`TmStats` 记录帧数、字节数、被拒绝的帧数和其中 FECF 不对的帧数，以及每个主信道、每个虚拟信道的帧数和首末帧计数。事件里的字节是推入的缓冲的视图，缓冲不改才能继续使用。
+
+### 帧内拆包与组帧
+
+承载数据包的虚拟信道里，空间包首尾相接，中间没有空隙，所以一个包可以在一帧的任何位置开始、在任何位置结束。首头指针说明数据域里第一个包从哪里开始；没有包在数据域里开始时它是全 1。`PacketExtractor` 是一个虚拟信道的包提取功能（132.0-B-3 §4.3.2）：每来一帧，把它的数据域和首头指针交给它，它交出完整的包。
+
+```moonbit
+// 虚拟信道 1 的帧长 21 字节：主头、13 字节的数据域、FECF。
+let config = @tm.TmFrameConfig::new(
+  channel=@tm.TmPhysicalChannel::new(frame_length=21),
+)
+let long = @packet.build_packet(
+  header=@packet.PacketPrimaryHeader::new(apid=0x42),
+  user_data=b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09",
+)
+let short = @packet.build_packet(
+  header=@packet.PacketPrimaryHeader::new(apid=0x43, sequence_count=1),
+  user_data=b"\x0A\x0B\x0C\x0D",
+)
+// 16 字节的 long 放不进一帧：前 13 字节在第一帧里，剩下的 3 字节在第二帧
+// 开头，后面紧跟着 10 字节的 short，正好填满第二帧。
+let first = @tm.build_tm_frame(
+  header=@tm.TmFrameHeader::new(
+    scid=0x123,
+    vcid=1,
+    vc_frame_count=0,
+    first_header_pointer=0,
+  ),
+  data_field=long[0:13].to_owned(),
+  config~,
+)
+let second = @tm.build_tm_frame(
+  header=@tm.TmFrameHeader::new(
+    scid=0x123,
+    vcid=1,
+    vc_frame_count=1,
+    first_header_pointer=3,
+  ),
+  data_field=long[13:].to_owned() + short,
+  config~,
+)
+let extractor = @tm.PacketExtractor::new()
+for wire in [first, second] {
+  let frame = @tm.TmFrame::parse(wire[:], config~)
+  for
+    event in extractor.push_data_field(
+      frame.data_field(),
+      fhp=frame.header.first_header_pointer,
+    ) {
+    println(event)
+  }
+}
+println(extractor.stats())
+```
+
+```text
+packet of 16 octets, apid 66
+packet of 10 octets, apid 67
+2 packets extracted, 0 idle packets discarded, 0 packets given up; apid 66: 1 packet; apid 67: 1 packet
+```
+
+第一帧里 `long` 还不完整，所以没有输出；第二帧把它补齐，两个包一起交出来。跨帧的包是拷贝，交出之后一直有效；完全在一帧之内的包是原缓冲的视图，只在这个缓冲不改时有效。空闲包（APID 全 1）计数后丢弃；只装空闲数据的帧（首头指针为 `11111111110`）直接跳过，正在接收的包等下一帧。
+
+丢帧时接收端从帧计数上察觉，调用 `on_frame_loss()`，收到一半的包就此放弃，不再等它的后半段。`finish` 在流结束时做同样的事，`reset` 清空一切。默认只报告放弃了这个包；`deliver_incomplete=true` 时，把已收到的部分一并交出（表 5-4 里"是否要求交付不完整的包"这项管理参数）：
+
+```moonbit
+let extractor = @tm.PacketExtractor::new(deliver_incomplete=true)
+// 一个 16 字节的包先到了 13 字节，然后丢了一帧。
+ignore(
+  extractor.push_data_field(
+    b"\x00\x42\xC0\x00\x00\x09\x00\x01\x02\x03\x04\x05\x06"[:],
+    fhp=0,
+  ),
+)
+for event in extractor.on_frame_loss() {
+  println(event)
+}
+// 下一帧整个是续包的数据，却没有包正在接收：丢弃，并报告。
+for
+  event in extractor.push_data_field(
+    b"\x07\x08\x09\x0A\x0B\x0C\x0D\x00\x01\x02\x03\x04\x05"[:],
+    fhp=0x7FF,
+  ) {
+  println(event)
+}
+println(extractor.stats())
+```
+
+```text
+packet given up after 13 of 16 octets
+incomplete packet of 13 octets
+continuation of a packet that is not being received: 13 octets discarded
+0 packets extracted, 0 idle packets discarded, 1 packet given up
+```
+
+其余的事件说明数据域里的八位组是怎么处理的。`SkippedLeadingBytes`：第一个包之前有一些不属于任何正在接收的包的八位组，跳过。`InconsistentFirstHeaderPointer`：首头指针与正在接收的包长对不上，这个包被放弃，以首头指针为准接着取包（§4.3.2.4）。`InvalidFirstHeaderPointer`：首头指针超出数据域，或在数据域末尾却没有包恰好在这里结束，整个数据域丢弃。`PacketTooLong`：包头给的包长超过上限，这个包和其后的数据域一起丢弃。`UnsupportedPacketVersion`：包版本号不在有效之列，按包长跳过。`IdlePackets`：帧内取出的空闲包，说明个数。为正在接收的包保留的八位组不会超过最大包长。
+
+`new` 的 `options` 与 `parse_packet` 的相同：有效的包版本号和最大包长，默认是版本 0 和 65542 字节。`stats` 给出已取出的包数、丢弃的空闲包数、放弃的包数，以及按 APID 升序的包数。
+
+`TmReceiver` 接上拆包只要加 `with_extraction()`，每个虚拟信道各有一个拆包器；`with_vc_extraction` 只开某一条虚拟信道。帧计数替调用方判断丢帧：虚拟信道帧计数报告 `Gap`、`Resync` 或 `OutOfOrder` 时，先把正在接收的包放弃；计数为 `Duplicate` 或 `OutOfOrder` 的帧来得太迟或已经收过，它的数据域不再拆。承载数据包的帧，每取出一个包、每出一件别的事，都给出一个 `Extraction` 事件：
+
+```moonbit
+let receiver = @tm.TmReceiver::new(
+  acceptor=@tm.FrameAcceptor::new(
+    config=@tm.TmFrameConfig::new(
+      channel=@tm.TmPhysicalChannel::new(frame_length=21),
+    ),
+  ).with_master_channel(scid=0x123, vcids=[1]),
+).with_extraction()
+// 第 0 帧到了，第 1 帧丢了，第 2、3 帧到了。第 0 帧里是一个 16 字节包的
+// 前 13 字节；第 2 帧先是一段没有在接收的包尾，然后是一个 8 字节的包；
+// 第 3 帧是一个 13 字节的包。
+let frames = [
+  b"\x12\x32\x00\x00\x18\x00\x00\x42\xC0\x00\x00\x09\x00\x01\x02\x03\x04\x05\x06\x27\x5F",
+  b"\x12\x32\x02\x02\x18\x05\xEE\xEE\xEE\xEE\xEE\x00\x43\xC0\x01\x00\x01\x0A\x0B\xF7\xCF",
+  b"\x12\x32\x03\x03\x18\x00\x00\x44\xC0\x02\x00\x06\x10\x11\x12\x13\x14\x15\x16\x92\x61",
+]
+for wire in frames {
+  for event in receiver.push_frame(wire[:]) {
+    match event {
+      FrameAccepted(..) => ()
+      other => println(other)
+    }
+  }
+}
+println(
+  receiver.stats().master_channels[0].virtual_channels[0].extraction.unwrap(),
+)
+```
+
+```text
+frame count of master channel of spacecraft 291: gap: expected 1, got 2, 1 lost
+frame count of virtual channel 1 of spacecraft 291: gap: expected 1, got 2, 1 lost
+extraction from virtual channel 1 of spacecraft 291: packet given up after 13 of 16 octets
+extraction from virtual channel 1 of spacecraft 291: 5 octets skipped before the first packet that starts here
+extraction from virtual channel 1 of spacecraft 291: packet of 8 octets, apid 67
+extraction from virtual channel 1 of spacecraft 291: packet of 13 octets, apid 68
+2 packets extracted, 0 idle packets discarded, 1 packet given up; apid 67: 1 packet; apid 68: 1 packet
+```
+
+`Extraction` 里的包可以直接交给上一节的 `PacketRouter`、`SequenceTracker` 或 `SegmentReassembler`。`receiver.extractor(scid, vcid)` 取出某条虚拟信道的拆包器，`receiver.finish()` 结束所有虚拟信道的流，`receiver.reset()` 也清空拆包器；统计里每个虚拟信道的 `extraction` 是它的拆包统计，没开拆包时是 `None`。
+
+发送这一侧由 `TmFramer` 模拟：包依次交给 `push_packet`，首尾相接，数据域满了就产出一帧，首头指针由帧内各包的起点得到。`finish` 结束一条流，用空闲包把最后一帧填满；填不满一个空闲包时，把这一帧里起头的整包挪到下一帧去，流就尽量结束在包的边界上。它主要用在测试里和模拟发送端：
+
+```moonbit
+let config = @tm.TmFrameConfig::new(
+  channel=@tm.TmPhysicalChannel::new(frame_length=21),
+)
+let framer = @tm.TmFramer::new(config~, scid=0x123, vcid=1)
+let frames : Array[Bytes] = []
+// 16、10、7、7 字节的四个包，一共 40 字节。
+for (apid, count, data) in [
+  (0x42, 0, b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09"),
+  (0x43, 1, b"\x0A\x0B\x0C\x0D"),
+  (0x44, 2, b"\x20"),
+  (0x45, 3, b"\x30"),
+] {
+  let packet = @packet.build_packet(
+    header=@packet.PacketPrimaryHeader::new(apid~, sequence_count=count),
+    user_data=data,
+  )
+  frames.append(framer.push_packet(packet[:]))
+}
+// 流结束：最后一个包还差 1 字节，它之后用空闲包把这一帧填满。
+frames.append(framer.finish())
+for wire in frames {
+  let frame = @tm.TmFrame::parse(wire[:], config~)
+  println(
+    "frame \{frame.header.vc_frame_count}: first header pointer \{frame.header.first_header_pointer}",
+  )
+}
+// 发出去的帧交给开了拆包的接收器。
+let receiver = @tm.TmReceiver::new(
+  acceptor=@tm.FrameAcceptor::new(config~).with_master_channel(
+    scid=0x123,
+    vcids=[1],
+  ),
+).with_extraction()
+for wire in frames {
+  for event in receiver.push_frame(wire[:]) {
+    match event {
+      Extraction(scid=_, vcid=_, event~) => println(event)
+      _ => ()
+    }
+  }
+}
+```
+
+```text
+frame 0: first header pointer 0
+frame 1: first header pointer 3
+frame 2: first header pointer 0
+frame 3: first header pointer 1
+packet of 16 octets, apid 66
+packet of 10 octets, apid 67
+packet of 7 octets, apid 68
+packet of 7 octets, apid 69
+1 idle packet discarded
+```
+
+`TmFramer::new` 按 `config` 核对一切：`secondary_header` 和 `ocf` 不为空时每一帧都带上，虚拟信道的管理参数要求带的必须传；`fill` 是填满末帧的空闲包里的数据；`frame_count` 和 `master_count` 是第一帧的两个帧计数，此后每帧加一，模 256 循环。一个主信道的帧出自几个组帧器时，每次调用用 `master_count` 给出主信道帧计数。`push_packet` 只接受 `parse_packet` 接受的包，否则抛出 `PacketError`；`idle_frame()` 随时产出一帧只装空闲数据的帧，不影响正在组的那一帧。
 
 ### CRC-16/CCSDS
 
@@ -506,7 +706,7 @@ time stamp      CUC 1958-01-01T03:25:45.500 TAI
 moon test --target all
 ```
 
-198 个测试在四个后端上都通过。与 Python 参考实现 [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0 做了差分对照：1,000 组空间包头的解码和编码、200 个完整包的解析和重建都逐字节一致，序列计数器的 100 段输出（3,911 个取值）也一致；1,000 个 CDS 时间码（7 字节形式）的解析和换算一致，反过来由本库构造的 1,000 个 CDS 时间码，参考实现也都解出相同的日和当日毫秒。参考实现把 1970 年之前的当日时间从当天零点里减掉，所以差分向量只取 1970 年之后的日期，更早的时间用手算向量测试。参考实现不支持 CUC 和 CCS：500 个 CUC 时间码（覆盖全部 77 种布局）的换算结果用 Python 整数运算独立计算，500 个 CCS 时间码（两种历法变体、7 种分辨率，年份从 1 到 9999）用 Python 标准库的日历 `datetime` 独立换算，都做了对照。TM 传输帧与参考实现的 `TmTransferFrame` 对照 1,000 帧，主头的每个字段，以及二级头、数据域、OCF、FECF 的位置和长度都一致；其中 200 帧随机翻转了 1 到 3 位，两边都拒绝，305 个截断前缀两边也都拒绝。反过来由本库构造的 300 帧，参考实现解出相同的字段，并重新打包成同样的字节。参考实现在几处比标准宽松：不看传输帧版本号和保留位，接受版本不是 `00` 或长度字段为 0 的二级头，不检查数据域是否为空，截断的帧在没有 FECF 的信道上照样接受。本库按标准拒绝这些帧，这样的 20 帧作为分歧向量入库。另有性质测试：随机载荷随机切成 1 到 12 段，逐段组成真实的包再解析、重组，1,000 轮全部与原数据一致；随机字节串解析时要么报错、要么能原样再编码，CUC、CDS 和 CCS 各 20,000 轮；TM 传输帧用 20,000 组随机字节解析，解出的帧各个访问器给出的都是布局所指的字节，再随机翻转一位后 FECF 校验失败。验收器的判定顺序逐条对照标准的条款；帧计数跟踪器用 300 段随机计数流与一个只凭列表独立写出的判定逐个核对；200 段带丢帧的帧流里，接收器各信道报告的丢失数与实际丢弃数相符。这些对照还查出帧计数跟踪器和包序列跟踪器的一个共同缺陷：判定对端重置之后，它们会把之前收到的计数全部忘掉，紧跟其后的重复帧被报成乱序。两处都已修正，并各有一个回归测试。向量由 `tools/` 下的脚本生成，随机种子固定，所以每次生成结果相同。
+262 个测试在四个后端上都通过。与 Python 参考实现 [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0 做了差分对照：1,000 组空间包头的解码和编码、200 个完整包的解析和重建都逐字节一致，序列计数器的 100 段输出（3,911 个取值）也一致；1,000 个 CDS 时间码（7 字节形式）的解析和换算一致，反过来由本库构造的 1,000 个 CDS 时间码，参考实现也都解出相同的日和当日毫秒。参考实现把 1970 年之前的当日时间从当天零点里减掉，所以差分向量只取 1970 年之后的日期，更早的时间用手算向量测试。参考实现不支持 CUC 和 CCS：500 个 CUC 时间码（覆盖全部 77 种布局）的换算结果用 Python 整数运算独立计算，500 个 CCS 时间码（两种历法变体、7 种分辨率，年份从 1 到 9999）用 Python 标准库的日历 `datetime` 独立换算，都做了对照。TM 传输帧与参考实现的 `TmTransferFrame` 对照 1,000 帧，主头的每个字段，以及二级头、数据域、OCF、FECF 的位置和长度都一致；其中 200 帧随机翻转了 1 到 3 位，两边都拒绝，305 个截断前缀两边也都拒绝。反过来由本库构造的 300 帧，参考实现解出相同的字段，并重新打包成同样的字节。参考实现在几处比标准宽松：不看传输帧版本号和保留位，接受版本不是 `00` 或长度字段为 0 的二级头，不检查数据域是否为空，截断的帧在没有 FECF 的信道上照样接受。本库按标准拒绝这些帧，这样的 20 帧作为分歧向量入库。另有性质测试：随机载荷随机切成 1 到 12 段，逐段组成真实的包再解析、重组，1,000 轮全部与原数据一致；随机字节串解析时要么报错、要么能原样再编码，CUC、CDS 和 CCS 各 20,000 轮；TM 传输帧用 20,000 组随机字节解析，解出的帧各个访问器给出的都是布局所指的字节，再随机翻转一位后 FECF 校验失败。验收器的判定顺序逐条对照标准的条款；帧计数跟踪器用 300 段随机计数流与一个只凭列表独立写出的判定逐个核对；200 段带丢帧的帧流里，接收器各信道报告的丢失数与实际丢弃数相符。这些对照还查出帧计数跟踪器和包序列跟踪器的一个共同缺陷：判定对端重置之后，它们会把之前收到的计数全部忘掉，紧跟其后的重复帧被报成乱序。两处都已修正，并各有一个回归测试。TM 帧内拆包与组帧有 58 个手算场景（拆包器 27 个、组帧器 18 个、接收器拆包 13 个），性质测试 4 个：`TmFramer` 组出的 1,000 条随机流共一万多个包，`PacketExtractor` 逐字节取回；700 条随机丢帧的流里，取回的恰好是不落在丢失帧里的那些包，一个不多一个不少；20,000 次随机数据域和随机字节的推入没有一次异常。拆包和组帧另有一个第二实现 `tools/tmref.py`：只用 Python 标准库，按 132.0-B-3 独立写成，做法与本库不同，把一条流的八位组看成数组、记下包从哪里开始，帧是这个数组上滑动的窗口。它组出的 200 条流（120 条完整到达，80 条丢了帧），本库的拆包器和接收器取回的包与它的拆包器取回的逐字节一致；反过来，本库组帧器组出的 590 条流（丢了 442 帧），它的拆包器取回的包也与丢帧模型一致。这些测试查出拆包器的七处缺陷，都已修正并各有测试：等待后续帧的半成品被当成完整的包；有包正在接收时，没有跳过只装空闲数据的帧；帧内的空闲包没有计入统计；取出的包没有按调用方给的包选项解析，合法的非零包版本号会中止程序；首头指针与包长不符时，这一帧刚追加的八位组也算进了已收到的长度；首头指针正好等于数据域长度这种写法被一概当成错误；包头的六个八位组分成三个数据域到达时被误判为不一致。`TmFramer::finish` 起初会留下一个被截短的空闲包，现在先把能挪的整包挪到下一帧。向量由 `tools/` 下的脚本生成，随机种子固定，所以每次生成结果相同。
 
 ## 开发
 

@@ -4,7 +4,7 @@
 
 CCSDS space packets, TM transfer frames and on-board time codes in pure MoonBit: synchronize a raw byte stream, decode the telemetry frames and extract the space packets they carry. The core is pure computation with no file or network I/O and no third-party dependencies, and builds and tests on the native, wasm, wasm-gc and js backends.
 
-> **Status: under development.** CRC-16/CCSDS, space packets, sequence count tracking, segment reassembly and routing of packets, the CUC, CDS and CCS time codes, the structure and parsing of TM transfer frames, and frame acceptance, frame count tracking and the receiver are complete and cross-checked against a reference implementation or an independent calculation; the parts marked "planned" below are not usable yet. Everything implemented is on the `main` branch of the repository; version 0.2.0 on mooncakes holds everything implemented above.
+> **Status: under development.** CRC-16/CCSDS, space packets, sequence count tracking, segment reassembly and routing of packets, the CUC, CDS and CCS time codes, the structure and parsing of TM transfer frames, frame acceptance, frame count tracking and the receiver, and packet extraction from TM frames and framing are complete and cross-checked against a reference implementation, an independent calculation or a second implementation; the parts marked "planned" below are not usable yet. Everything implemented is on the `main` branch of the repository; version 0.2.0 on mooncakes does not hold packet extraction and framing yet.
 
 ## Feature status
 
@@ -16,7 +16,7 @@ CCSDS space packets, TM transfer frames and on-board time codes in pure MoonBit:
 | CUC, CDS and CCS time codes: parsing, building, conversion | CCSDS 301.0-B-4 §3.1–§3.4, Annex A | Implemented |
 | TM transfer frames: header, managed parameters, frame parsing and building, OID pseudo-random sequence | CCSDS 132.0-B-3 §4.1, §5.1–§5.3, Annex D | Implemented |
 | TM frame acceptance, frame count tracking, virtual channel demultiplexing, receiver and statistics | CCSDS 132.0-B-3 §4.3, §5 | Implemented |
-| Packet extraction from TM frames, and framing | CCSDS 132.0-B-3 §4.2, §4.3.2 | Planned |
+| Packet extraction from TM frames, extraction in the receiver, and framing | CCSDS 132.0-B-3 §4.2, §4.3.2 | Implemented |
 | Byte-stream frame synchronization (ASM `1ACFFC1D`) | CCSDS 132.0-B-3, 131.0-B | Planned |
 | Command-line tool | — | Planned |
 
@@ -426,7 +426,7 @@ tm frame: virtual channel 2 is not one spacecraft 291 uses
 
 A frame is refused with a `TmFrameError`: `TooShort`, `CrcMismatch`, `BadVersion`, `UnknownScid`, `UnknownVcid`, or one of the reasons parsing gives (a secondary header the standard does not define, flags that disagree with the managed parameters, and so on). A new acceptor knows no spacecraft and refuses every frame with `UnknownScid`; `with_master_channel` registers a spacecraft and its virtual channels, and `with_vc` gives the settings of one virtual channel of one spacecraft.
 
-`TmReceiver` puts acceptance, the frame counts and the statistics together. Each frame given returns one array of events: a refused frame gives `FrameRejected` with the reason; a frame handed on first reports what is wrong with its frame counts (`FrameCount`), then gives `FrameAccepted`, then the parts it carries, `SecondaryHeader`, `Ocf`, `OidFrame` or `VcaSdu`:
+`TmReceiver` puts acceptance, the frame counts and the statistics together. Each frame given returns one array of events: a refused frame gives `FrameRejected` with the reason; a frame handed on first reports what is wrong with its frame counts (`FrameCount`), then gives `FrameAccepted`, then the parts it carries, `SecondaryHeader`, `Ocf`, `OidFrame` or `VcaSdu`; with extraction switched on, a frame that carries packets then gives `Extraction` (see the next section):
 
 ```moonbit
 let acceptor = @tm.FrameAcceptor::new(
@@ -460,6 +460,211 @@ rejected: tm frame: the frame error control field holds 0x21a4, the CRC of the f
 The second frame skipped one count on both frame counts, so the master channel and virtual channel 1 each report a frame lost; the frame error control field of the third is wrong, so it is refused before anything is counted.
 
 The master channel frame count and the virtual channel frame count both run modulo 256, each followed by a `FrameCountTracker`. It reports `InOrder`, `Gap{expected, got, lost}`, `Duplicate`, `OutOfOrder` or `Resync`; the step from 255 to 0 is not an event. The count has only 8 bits, so it cannot tell many lost frames from a counter that was set back: a jump from 202 to 0 is reported as 53 frames lost. Idle frames (OID frames) are counted like any other. `TmStats` holds the number of frames and octets, the frames refused and among them those with a wrong frame error control field, and for each master channel and each virtual channel the frames and the first and last frame counts. The octets in an event are a view of the buffer the frame was given in; leave the buffer alone for as long as they are used.
+
+### Packet extraction and framing
+
+On a virtual channel that carries packets, the space packets follow one another without a gap, so a packet may begin and end anywhere in a frame. The first header pointer says where the first packet begins in the data field; when no packet begins there, it is all ones. `PacketExtractor` is the packet extraction function of one virtual channel (132.0-B-3 §4.3.2): as each frame comes, give it the data field of the frame with its first header pointer, and it hands out the packets that are complete.
+
+```moonbit
+// Virtual channel 1 has frames of 21 octets: primary header, data field of 13
+// octets, FECF.
+let config = @tm.TmFrameConfig::new(
+  channel=@tm.TmPhysicalChannel::new(frame_length=21),
+)
+let long = @packet.build_packet(
+  header=@packet.PacketPrimaryHeader::new(apid=0x42),
+  user_data=b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09",
+)
+let short = @packet.build_packet(
+  header=@packet.PacketPrimaryHeader::new(apid=0x43, sequence_count=1),
+  user_data=b"\x0A\x0B\x0C\x0D",
+)
+// long is 16 octets, too many for one frame: its first 13 octets are in the
+// first frame, the 3 left are at the start of the second, followed by short
+// of 10 octets, which fills the second frame exactly.
+let first = @tm.build_tm_frame(
+  header=@tm.TmFrameHeader::new(
+    scid=0x123,
+    vcid=1,
+    vc_frame_count=0,
+    first_header_pointer=0,
+  ),
+  data_field=long[0:13].to_owned(),
+  config~,
+)
+let second = @tm.build_tm_frame(
+  header=@tm.TmFrameHeader::new(
+    scid=0x123,
+    vcid=1,
+    vc_frame_count=1,
+    first_header_pointer=3,
+  ),
+  data_field=long[13:].to_owned() + short,
+  config~,
+)
+let extractor = @tm.PacketExtractor::new()
+for wire in [first, second] {
+  let frame = @tm.TmFrame::parse(wire[:], config~)
+  for
+    event in extractor.push_data_field(
+      frame.data_field(),
+      fhp=frame.header.first_header_pointer,
+    ) {
+    println(event)
+  }
+}
+println(extractor.stats())
+```
+
+```text
+packet of 16 octets, apid 66
+packet of 10 octets, apid 67
+2 packets extracted, 0 idle packets discarded, 0 packets given up; apid 66: 1 packet; apid 67: 1 packet
+```
+
+In the first frame `long` is not complete, so nothing comes out; the second completes it, and both packets are handed out. A packet spread over several frames is a copy, which stays valid; a packet that lies within one frame is a view into the buffer, valid for as long as the buffer is left alone. Idle packets (APID all ones) are counted and discarded; a frame that holds idle data only (first header pointer `11111111110`) is passed over, and the packet in progress waits for the next frame.
+
+When frames go missing the receiver notices it from the frame counts and calls `on_frame_loss()`; the packet half received is given up and its remainder is not waited for. `finish` does the same at the end of a stream, and `reset` forgets everything. By default only the fact that the packet was given up is reported; with `deliver_incomplete=true` the octets received are handed out too (the managed parameter of table 5-4 that says whether incomplete packets are required to be delivered):
+
+```moonbit
+let extractor = @tm.PacketExtractor::new(deliver_incomplete=true)
+// 13 octets of a packet of 16 arrived; then a frame went missing.
+ignore(
+  extractor.push_data_field(
+    b"\x00\x42\xC0\x00\x00\x09\x00\x01\x02\x03\x04\x05\x06"[:],
+    fhp=0,
+  ),
+)
+for event in extractor.on_frame_loss() {
+  println(event)
+}
+// The next data field continues a packet, but none is being received:
+// discarded, and reported.
+for
+  event in extractor.push_data_field(
+    b"\x07\x08\x09\x0A\x0B\x0C\x0D\x00\x01\x02\x03\x04\x05"[:],
+    fhp=0x7FF,
+  ) {
+  println(event)
+}
+println(extractor.stats())
+```
+
+```text
+packet given up after 13 of 16 octets
+incomplete packet of 13 octets
+continuation of a packet that is not being received: 13 octets discarded
+0 packets extracted, 0 idle packets discarded, 1 packet given up
+```
+
+The other events tell what became of the octets of a data field. `SkippedLeadingBytes`: octets before the first packet that belong to no packet being received were skipped. `InconsistentFirstHeaderPointer`: the first header pointer does not agree with the length of the packet in progress, which was given up; the pointer is the one believed and packets are taken on from there (§4.3.2.4). `InvalidFirstHeaderPointer`: the first header pointer lies beyond the data field, or at its end with no packet ending exactly there; the whole data field is discarded. `PacketTooLong`: the length a packet header gives is beyond the maximum, so the packet is dropped with the rest of the data field. `UnsupportedPacketVersion`: the packet version number is not a valid one; the packet is skipped by its length. `IdlePackets`: the idle packets taken from the frame, with how many there were. The octets kept for a packet in progress never exceed the maximum packet length.
+
+The `options` of `new` are those of `parse_packet`: the valid packet version numbers and the maximum packet length, version 0 and 65542 octets by default. `stats` gives the packets extracted, the idle packets discarded, the packets given up, and the packets per APID in ascending order.
+
+`TmReceiver` extracts packets once `with_extraction()` is added; there is one extractor per virtual channel, and `with_vc_extraction` switches on one virtual channel only. The frame counts decide for the caller whether frames went missing: when the frame count of the virtual channel reports `Gap`, `Resync` or `OutOfOrder`, the packet in progress is given up first; a frame whose count is `Duplicate` or `OutOfOrder` was received already or came too late, and its data field is not extracted. For a frame that carries packets, every packet taken out and everything else that happens gives an `Extraction` event:
+
+```moonbit
+let receiver = @tm.TmReceiver::new(
+  acceptor=@tm.FrameAcceptor::new(
+    config=@tm.TmFrameConfig::new(
+      channel=@tm.TmPhysicalChannel::new(frame_length=21),
+    ),
+  ).with_master_channel(scid=0x123, vcids=[1]),
+).with_extraction()
+// Frame 0 arrived, frame 1 went missing, frames 2 and 3 arrived. Frame 0
+// holds the first 13 octets of a packet of 16; frame 2 holds the end of a
+// packet that is not being received, then a packet of 8 octets; frame 3 holds
+// a packet of 13 octets.
+let frames = [
+  b"\x12\x32\x00\x00\x18\x00\x00\x42\xC0\x00\x00\x09\x00\x01\x02\x03\x04\x05\x06\x27\x5F",
+  b"\x12\x32\x02\x02\x18\x05\xEE\xEE\xEE\xEE\xEE\x00\x43\xC0\x01\x00\x01\x0A\x0B\xF7\xCF",
+  b"\x12\x32\x03\x03\x18\x00\x00\x44\xC0\x02\x00\x06\x10\x11\x12\x13\x14\x15\x16\x92\x61",
+]
+for wire in frames {
+  for event in receiver.push_frame(wire[:]) {
+    match event {
+      FrameAccepted(..) => ()
+      other => println(other)
+    }
+  }
+}
+println(
+  receiver.stats().master_channels[0].virtual_channels[0].extraction.unwrap(),
+)
+```
+
+```text
+frame count of master channel of spacecraft 291: gap: expected 1, got 2, 1 lost
+frame count of virtual channel 1 of spacecraft 291: gap: expected 1, got 2, 1 lost
+extraction from virtual channel 1 of spacecraft 291: packet given up after 13 of 16 octets
+extraction from virtual channel 1 of spacecraft 291: 5 octets skipped before the first packet that starts here
+extraction from virtual channel 1 of spacecraft 291: packet of 8 octets, apid 67
+extraction from virtual channel 1 of spacecraft 291: packet of 13 octets, apid 68
+2 packets extracted, 0 idle packets discarded, 1 packet given up; apid 67: 1 packet; apid 68: 1 packet
+```
+
+The packet in an `Extraction` can go straight to the `PacketRouter`, the `SequenceTracker` or the `SegmentReassembler` of the section before. `receiver.extractor(scid, vcid)` gives the extractor of a virtual channel, `receiver.finish()` ends the streams of all virtual channels, and `receiver.reset()` empties the extractors too; in the statistics, `extraction` of a virtual channel holds the statistics of its extractor, or `None` when packets are not extracted from it.
+
+The sending side is simulated by `TmFramer`: the packets are given to `push_packet` one by one, concatenated without a gap, and a frame comes out whenever a data field is full; the first header pointer follows from where the packets begin in the frame. `finish` ends a stream, filling the last frame out with idle packets; where less than one idle packet would be left, the whole packets that begin in that frame are left to the frame after it, so that the stream ends at a packet boundary as far as that goes. It is meant for tests and for simulating a sender:
+
+```moonbit
+let config = @tm.TmFrameConfig::new(
+  channel=@tm.TmPhysicalChannel::new(frame_length=21),
+)
+let framer = @tm.TmFramer::new(config~, scid=0x123, vcid=1)
+let frames : Array[Bytes] = []
+// Four packets of 16, 10, 7 and 7 octets, 40 octets in all.
+for (apid, count, data) in [
+  (0x42, 0, b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09"),
+  (0x43, 1, b"\x0A\x0B\x0C\x0D"),
+  (0x44, 2, b"\x20"),
+  (0x45, 3, b"\x30"),
+] {
+  let packet = @packet.build_packet(
+    header=@packet.PacketPrimaryHeader::new(apid~, sequence_count=count),
+    user_data=data,
+  )
+  frames.append(framer.push_packet(packet[:]))
+}
+// The stream ends: the last packet is one octet short, and an idle packet
+// fills the rest of the frame after it.
+frames.append(framer.finish())
+for wire in frames {
+  let frame = @tm.TmFrame::parse(wire[:], config~)
+  println(
+    "frame \{frame.header.vc_frame_count}: first header pointer \{frame.header.first_header_pointer}",
+  )
+}
+// The frames built go to a receiver that extracts packets.
+let receiver = @tm.TmReceiver::new(
+  acceptor=@tm.FrameAcceptor::new(config~).with_master_channel(
+    scid=0x123,
+    vcids=[1],
+  ),
+).with_extraction()
+for wire in frames {
+  for event in receiver.push_frame(wire[:]) {
+    match event {
+      Extraction(scid=_, vcid=_, event~) => println(event)
+      _ => ()
+    }
+  }
+}
+```
+
+```text
+frame 0: first header pointer 0
+frame 1: first header pointer 3
+frame 2: first header pointer 0
+frame 3: first header pointer 1
+packet of 16 octets, apid 66
+packet of 10 octets, apid 67
+packet of 7 octets, apid 68
+packet of 7 octets, apid 69
+1 idle packet discarded
+```
+
+`TmFramer::new` checks everything against `config`: when `secondary_header` and `ocf` are not empty every frame carries them, and what the managed parameters of the virtual channel ask for has to be passed; `fill` is the octet the idle packets hold that fill out the last frame; `frame_count` and `master_count` are the two frame counts of the first frame, and each frame adds one, modulo 256. When the frames of one master channel come from several framers, each call gives the master channel frame count in `master_count`. `push_packet` takes only the packets `parse_packet` takes and raises `PacketError` otherwise; `idle_frame()` gives a frame that holds idle data only at any time, and leaves the frame in progress alone.
 
 ### CRC-16/CCSDS
 
@@ -507,7 +712,7 @@ time stamp      CUC 1958-01-01T03:25:45.500 TAI
 moon test --target all
 ```
 
-198 tests pass on all four backends. The code is cross-checked against the Python reference implementation [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0: decoding and encoding of 1,000 space packet headers, parsing and rebuilding of 200 complete packets, and the output of the sequence counter over 100 runs (3,911 counts) all agree; so do the parsing and conversions of 1,000 CDS time codes (seven-octet form), and of 1,000 CDS time codes built by this library, which the reference implementation reads back to the same day and milliseconds of day. The reference implementation subtracts the time of day from the start of the day for dates before 1970, so the differential vectors stay on or after 1970-01-01 and earlier times are covered by hand-computed vectors. It supports neither CUC nor CCS: the conversions of 500 CUC time codes (covering all 77 layouts) are compared with a second, independent calculation in Python integers, and 500 CCS time codes (both calendar variations, all seven resolutions, years 1 to 9999) with the calendar of Python's `datetime`. The parsing of TM transfer frames agrees with the reference implementation's `TmTransferFrame` on 1,000 frames: every field of the primary header, and the position and length of the secondary header, the data field, the OCF and the FECF. Of 200 of those frames with one to three bits flipped at random, both refuse every one, as they do every one of 305 truncated prefixes. In the other direction, the reference implementation reads 300 frames built by this library to the same fields and packs them back to the same octets. It is looser than the standard in a few places: it ignores the transfer frame version number and the reserved bits, accepts a secondary header of another version or with a length field of 0, does not check that there is a data field, and accepts a truncated frame on a channel without an FECF. This library refuses such frames as the standard asks; 20 of them are kept as vectors of the disagreement. There is also a property test: a random payload is cut into 1 to 12 segments, each sent as a real packet and parsed again, and put back together; 1,000 rounds all return the original payload. Random octets either fail to parse or encode back to the same bytes, 20,000 rounds each for CUC, CDS and CCS. 20,000 random octet strings are parsed as TM frames as well: every accessor of a frame that parses gives the octets its layout names, and one bit flipped at random makes the FECF check fail. The order in which the acceptor refuses a frame is checked clause by clause against the standard; the frame count tracker is compared, on 300 random streams of counts, with a second judge written from lists alone; and in 200 streams of frames with losses, the frames the receiver reports lost on each channel add up to the frames that were dropped. These comparisons also brought to light a defect the frame count tracker and the packet sequence tracker shared: after they took the sender for restarted, they forgot every count received before, and a repeated frame that followed was reported as late. Both are fixed, each with a regression test. The vectors come from the scripts in `tools/` with a fixed random seed, so they regenerate identically.
+262 tests pass on all four backends. The code is cross-checked against the Python reference implementation [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0: decoding and encoding of 1,000 space packet headers, parsing and rebuilding of 200 complete packets, and the output of the sequence counter over 100 runs (3,911 counts) all agree; so do the parsing and conversions of 1,000 CDS time codes (seven-octet form), and of 1,000 CDS time codes built by this library, which the reference implementation reads back to the same day and milliseconds of day. The reference implementation subtracts the time of day from the start of the day for dates before 1970, so the differential vectors stay on or after 1970-01-01 and earlier times are covered by hand-computed vectors. It supports neither CUC nor CCS: the conversions of 500 CUC time codes (covering all 77 layouts) are compared with a second, independent calculation in Python integers, and 500 CCS time codes (both calendar variations, all seven resolutions, years 1 to 9999) with the calendar of Python's `datetime`. The parsing of TM transfer frames agrees with the reference implementation's `TmTransferFrame` on 1,000 frames: every field of the primary header, and the position and length of the secondary header, the data field, the OCF and the FECF. Of 200 of those frames with one to three bits flipped at random, both refuse every one, as they do every one of 305 truncated prefixes. In the other direction, the reference implementation reads 300 frames built by this library to the same fields and packs them back to the same octets. It is looser than the standard in a few places: it ignores the transfer frame version number and the reserved bits, accepts a secondary header of another version or with a length field of 0, does not check that there is a data field, and accepts a truncated frame on a channel without an FECF. This library refuses such frames as the standard asks; 20 of them are kept as vectors of the disagreement. There is also a property test: a random payload is cut into 1 to 12 segments, each sent as a real packet and parsed again, and put back together; 1,000 rounds all return the original payload. Random octets either fail to parse or encode back to the same bytes, 20,000 rounds each for CUC, CDS and CCS. 20,000 random octet strings are parsed as TM frames as well: every accessor of a frame that parses gives the octets its layout names, and one bit flipped at random makes the FECF check fail. The order in which the acceptor refuses a frame is checked clause by clause against the standard; the frame count tracker is compared, on 300 random streams of counts, with a second judge written from lists alone; and in 200 streams of frames with losses, the frames the receiver reports lost on each channel add up to the frames that were dropped. These comparisons also brought to light a defect the frame count tracker and the packet sequence tracker shared: after they took the sender for restarted, they forgot every count received before, and a repeated frame that followed was reported as late. Both are fixed, each with a regression test. Packet extraction and framing have 58 hand-worked scenarios (27 for the extractor, 18 for the framer, 13 for extraction in the receiver) and 4 property tests: of 1,000 random streams the `TmFramer` builds, with more than ten thousand packets, the `PacketExtractor` takes back every packet byte for byte; in 700 random streams with frames lost, the packets that come back are exactly those that lie in no lost frame; 20,000 pushes of random data fields and random octets never go wrong. Extraction and framing also have a second implementation, `tools/tmref.py`, written from 132.0-B-3 with the Python standard library only and in another way: the octets of a stream are one array with the positions where packets begin marked, and a frame is a window sliding over it. Of the 200 streams it frames (120 that arrive whole, 80 that lose frames), the extractor and the receiver of this package take back the packets its own extractor takes back, byte for byte; and of 590 streams the framer of this package builds (442 frames lost), its extractor takes back the packets the loss model says. These tests brought to light seven defects of the extractor, all fixed, each with a test: a packet waiting for the frames to come was taken for complete; a frame holding idle data only was not passed over while a packet was in progress; idle packets within a frame were missing from the statistics; packets taken out were parsed with the default packet options, so a valid version number other than 0 would abort; when the first header pointer did not agree with the length of the packet in progress, the octets just added were counted as received; a first header pointer equal to the length of the data field was taken for wrong in every case; and a packet header that arrived in three pieces was taken for inconsistent. `TmFramer::finish` used to leave an idle packet cut short in the middle; it now leaves the whole packets it can to the frame after. The vectors come from the scripts in `tools/` with a fixed random seed, so they regenerate identically.
 
 ## Development
 
