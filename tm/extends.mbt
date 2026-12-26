@@ -54,3 +54,12 @@ pub extend TmReceiver with Show::{to_string}
 
 ///|
 pub extend TmStats with Show::{to_string}
+
+///|
+pub extend ExtractEvent with Show::{to_string}
+
+///|
+pub extend ExtractStats with Show::{to_string}
+
+///|
+pub extend PacketExtractor with Show::{to_string}

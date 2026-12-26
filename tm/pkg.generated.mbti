@@ -2,6 +2,7 @@
 package "Mr-Shi123/moonccsds/tm"
 
 import {
+  "Mr-Shi123/moonccsds/packet",
   "moonbitlang/core/debug",
 }
 
@@ -59,12 +60,43 @@ pub impl Show for TmFrameError
 
 // Types and methods
 #derive(Eq, @debug.Debug)
+pub(all) struct ApidCount {
+  apid : Int32
+  packets : Int64
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) enum CountChannel {
   Master(scid~ : Int32)
   Virtual(scid~ : Int32, vcid~ : Int32)
 }
 pub fn CountChannel::to_string(Self) -> String
 pub impl Show for CountChannel
+
+pub(all) enum ExtractEvent {
+  Packet(packet~ : @packet.PacketRef)
+  PacketAbandoned(received~ : Int32, expected~ : Int32?)
+  IncompletePacket(octets~ : Bytes)
+  OrphanContinuation(length~ : Int32)
+  InconsistentFirstHeaderPointer(fhp~ : Int32, expected~ : Int32?)
+  SkippedLeadingBytes(count~ : Int32)
+  InvalidFirstHeaderPointer(fhp~ : Int32, data_length~ : Int32)
+  PacketTooLong(length~ : Int32, max~ : Int32)
+  UnsupportedPacketVersion(version~ : Int32, length~ : Int32)
+  IdlePackets(count~ : Int32)
+}
+pub fn ExtractEvent::to_string(Self) -> String
+pub impl Show for ExtractEvent
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ExtractStats {
+  packets : Int64
+  idle_packets : Int64
+  abandoned_packets : Int64
+  apids : Array[ApidCount]
+}
+pub fn ExtractStats::to_string(Self) -> String
+pub impl Show for ExtractStats
 
 #derive(Eq, @debug.Debug)
 pub(all) enum FieldPresence {
@@ -163,6 +195,21 @@ pub fn OidSequence::fill(Self, FixedArray[Byte], offset? : Int32, count~ : Int32
 pub fn OidSequence::matches(Self, BytesView) -> Bool
 pub fn OidSequence::new() -> Self
 pub fn OidSequence::take(Self, Int32) -> Bytes
+
+pub struct PacketExtractor {
+  options : @packet.PacketOptions
+  deliver_incomplete : Bool
+  // private fields
+}
+pub fn PacketExtractor::finish(Self) -> Array[ExtractEvent]
+pub fn PacketExtractor::new(options? : @packet.PacketOptions, deliver_incomplete? : Bool) -> Self
+pub fn PacketExtractor::on_frame_loss(Self) -> Array[ExtractEvent]
+pub fn PacketExtractor::partial_length(Self) -> Int32
+pub fn PacketExtractor::push_data_field(Self, BytesView, fhp~ : Int32) -> Array[ExtractEvent]
+pub fn PacketExtractor::reset(Self) -> Unit
+pub fn PacketExtractor::stats(Self) -> ExtractStats
+pub fn PacketExtractor::to_string(Self) -> String
+pub impl Show for PacketExtractor
 
 #derive(Eq, @debug.Debug)
 pub(all) enum SecondaryHeaderFault {
