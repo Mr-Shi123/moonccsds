@@ -229,6 +229,7 @@ pub(all) enum TmEvent {
   Ocf(scid~ : Int32, vcid~ : Int32, report~ : OcfReport)
   OidFrame(scid~ : Int32, vcid~ : Int32)
   VcaSdu(scid~ : Int32, vcid~ : Int32, data~ : BytesView)
+  Extraction(scid~ : Int32, vcid~ : Int32, event~ : ExtractEvent)
 }
 pub fn TmEvent::to_string(Self) -> String
 pub impl Show for TmEvent
@@ -318,11 +319,15 @@ pub struct TmReceiver {
   acceptor : FrameAcceptor
   // private fields
 }
+pub fn TmReceiver::extractor(Self, Int32, Int32) -> PacketExtractor?
+pub fn TmReceiver::finish(Self) -> Array[TmEvent]
 pub fn TmReceiver::new(acceptor~ : FrameAcceptor, max_gap? : Int32) -> Self raise TmFrameError
 pub fn TmReceiver::push_frame(Self, BytesView, offset? : Int32) -> Array[TmEvent]
 pub fn TmReceiver::reset(Self) -> Unit
 pub fn TmReceiver::stats(Self) -> TmStats
 pub fn TmReceiver::to_string(Self) -> String
+pub fn TmReceiver::with_extraction(Self, options? : @packet.PacketOptions, deliver_incomplete? : Bool) -> Self
+pub fn TmReceiver::with_vc_extraction(Self, scid~ : Int32, vcid~ : Int32, options? : @packet.PacketOptions, deliver_incomplete? : Bool) -> Self raise TmFrameError
 pub impl Show for TmReceiver
 
 pub struct TmSecondaryHeader {
@@ -364,6 +369,7 @@ pub(all) struct VirtualChannelStats {
   frames : Int64
   first_count : Int32
   last_count : Int32
+  extraction : ExtractStats?
 }
 
 // Type aliases

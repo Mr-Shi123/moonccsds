@@ -72,7 +72,13 @@ test "a frame handed on comes out as its parts" {
         first_count: 10,
         last_count: 10,
         virtual_channels: [
-          { vcid: 1, frames: 1L, first_count: 20, last_count: 20, },
+          {
+            vcid: 1,
+            frames: 1L,
+            first_count: 20,
+            last_count: 20,
+            extraction: None,
+          },
         ],
       },
     ],
@@ -229,7 +235,13 @@ test "the counts wrap from 255 to 0 without a report" {
   assert_eq(stats.master_channels[0].first_count, 254)
   assert_eq(stats.master_channels[0].last_count, 1)
   assert_eq(stats.master_channels[0].virtual_channels, [
-    { vcid: 3, frames: 4L, first_count: 100, last_count: 103, },
+    {
+      vcid: 3,
+      frames: 4L,
+      first_count: 100,
+      last_count: 103,
+      extraction: None,
+    },
   ])
 }
 

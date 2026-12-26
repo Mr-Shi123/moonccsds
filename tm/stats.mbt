@@ -48,6 +48,9 @@ pub(all) struct VirtualChannelStats {
   /// before the first frame.
   first_count : Int32
   last_count : Int32
+  /// The packets extracted from the data fields of these frames, when packets
+  /// are extracted from this virtual channel; `None` otherwise.
+  extraction : ExtractStats?
 }
 
 ///|

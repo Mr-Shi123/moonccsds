@@ -18,9 +18,13 @@ pub(all) enum CountChannel {
 ///
 /// A frame that is handed on gives `FrameCount` events for the frame counts
 /// that did not advance by one, then `FrameAccepted`, then what else the frame
-/// carries. A frame that is refused gives `FrameRejected` and nothing else.
-/// The octets an event refers to are those of the buffer the frame was given
-/// in; they stay valid only as long as the buffer is left alone.
+/// carries: its secondary header, its operational control field, and whether it
+/// holds idle data or a VCA_SDU. When packets are extracted, each frame that
+/// carries packets gives an `Extraction` event for every packet it yields and
+/// for everything else the extractor makes of it. A frame that is refused gives
+/// `FrameRejected` and nothing else. The octets an event refers to are those of
+/// the buffer the frame was given in; they stay valid only as long as the
+/// buffer is left alone.
 pub(all) enum TmEvent {
   /// A frame the acceptor handed on. The events that follow belong to it.
   FrameAccepted(frame~ : TmFrame)
@@ -38,6 +42,10 @@ pub(all) enum TmEvent {
   /// The data field of a frame handed on whose synchronization flag is set,
   /// so that it carries a VCA_SDU and no packets (section 4.1.2.7.3).
   VcaSdu(scid~ : Int32, vcid~ : Int32, data~ : BytesView)
+  /// What the extractor of virtual channel `vcid` of spacecraft `scid` made of
+  /// the data field of a frame handed on: a packet, or why octets were skipped
+  /// or a packet given up.
+  Extraction(scid~ : Int32, vcid~ : Int32, event~ : ExtractEvent)
 }
 
 ///|
@@ -80,11 +88,21 @@ priv struct Totals {
 /// and the frame is reported with the parts it carries: its secondary header,
 /// its operational control field, and whether it holds idle data or a VCA_SDU.
 /// The receiver also keeps statistics, which `stats` gives.
+///
+/// `with_extraction` has a `PacketExtractor` take the data field of every
+/// frame that carries packets. The frame count of the virtual channel then
+/// decides what the extractor is given: when frames went missing the packet in
+/// progress is given up first, and the data field of a frame that came late or
+/// twice is not extracted at all, since it belongs earlier in the stream or was
+/// extracted already.
 pub struct TmReceiver {
   /// The acceptor that decides which frames are handed on.
   acceptor : FrameAcceptor
   priv totals : Totals
   priv master_channels : Array[MasterChannelState]
+  /// For every master channel of the acceptor and every virtual channel
+  /// identifier, the extractor of that virtual channel, if it has one.
+  priv extractors : Array[Array[PacketExtractor?]]
 }
 
 ///|
@@ -117,7 +135,87 @@ pub fn TmReceiver::new(
       crc_failures: 0L,
     },
     master_channels,
+    extractors: Array::makei(acceptor.master_channels.length(), fn(_) {
+      Array::make(MAX_VCID + 1, None)
+    }),
   }
+}
+
+///|
+/// The same receiver with the packets of every virtual channel extracted, by a
+/// `PacketExtractor` with these settings; see `PacketExtractor::new`.
+pub fn TmReceiver::with_extraction(
+  self : TmReceiver,
+  options~ : @packet.PacketOptions = @packet.PacketOptions::new(),
+  deliver_incomplete~ : Bool = false,
+) -> TmReceiver {
+  let extractors = Array::makei(self.master_channels.length(), fn(_) {
+    Array::makei(MAX_VCID + 1, fn(_) {
+      Some(PacketExtractor::new(options~, deliver_incomplete~))
+    })
+  })
+  { ..self, extractors, }
+}
+
+///|
+/// The same receiver with the packets of virtual channel `vcid` of spacecraft
+/// `scid` extracted, by a `PacketExtractor` with these settings; see
+/// `PacketExtractor::new`. `vcid` has to be one that spacecraft uses.
+pub fn TmReceiver::with_vc_extraction(
+  self : TmReceiver,
+  scid~ : Int32,
+  vcid~ : Int32,
+  options~ : @packet.PacketOptions = @packet.PacketOptions::new(),
+  deliver_incomplete~ : Bool = false,
+) -> TmReceiver raise TmFrameError {
+  guard self.acceptor.knows_scid(scid) else { raise UnknownScid(scid~) }
+  let master = self.master_channel_of(scid)
+  guard self.acceptor.accepts(scid, vcid) else {
+    raise UnknownVcid(scid~, vcid~)
+  }
+  let extractors = self.extractors.copy()
+  let virtual_channels = extractors[master].copy()
+  virtual_channels[vcid] = Some(
+    PacketExtractor::new(options~, deliver_incomplete~),
+  )
+  extractors[master] = virtual_channels
+  { ..self, extractors, }
+}
+
+///|
+/// The extractor of virtual channel `vcid` of spacecraft `scid`, when packets
+/// are extracted from it.
+pub fn TmReceiver::extractor(
+  self : TmReceiver,
+  scid : Int32,
+  vcid : Int32,
+) -> PacketExtractor? {
+  for i in 0..<self.master_channels.length() {
+    if self.master_channels[i].scid == scid {
+      return self.extractors[i][vcid]
+    }
+  }
+  None
+}
+
+///|
+/// Ends the stream of frames: in every extractor, a packet still in progress
+/// is given up.
+pub fn TmReceiver::finish(self : TmReceiver) -> Array[TmEvent] {
+  let events : Array[TmEvent] = []
+  for i in 0..<self.master_channels.length() {
+    let scid = self.master_channels[i].scid
+    for vcid in 0..<=MAX_VCID {
+      match self.extractors[i][vcid] {
+        Some(extractor) =>
+          for event in extractor.finish() {
+            events.push(Extraction(scid~, vcid~, event~))
+          }
+        None => ()
+      }
+    }
+  }
+  events
 }
 
 ///|
@@ -167,7 +265,9 @@ pub fn TmReceiver::push_frame(
 /// counts in the totals only.
 pub fn TmReceiver::stats(self : TmReceiver) -> TmStats {
   let master_channels : Array[MasterChannelStats] = []
-  for master in self.master_channels {
+  for i in 0..<self.master_channels.length() {
+    let master = self.master_channels[i]
+    let extractors = self.extractors[i]
     let count = master.master
     if count.frames > 0L {
       let virtual_channels : Array[VirtualChannelStats] = []
@@ -179,6 +279,10 @@ pub fn TmReceiver::stats(self : TmReceiver) -> TmStats {
             frames: channel.frames,
             first_count: channel.first_count,
             last_count: channel.last_count,
+            extraction: match extractors[vcid] {
+              Some(extractor) => Some(extractor.stats())
+              None => None
+            },
           })
         }
       }
@@ -217,6 +321,14 @@ pub fn TmReceiver::reset(self : TmReceiver) -> Unit {
       forget(channel)
     }
   }
+  for extractors in self.extractors {
+    for extractor in extractors {
+      match extractor {
+        Some(extractor) => extractor.reset()
+        None => ()
+      }
+    }
+  }
 }
 
 ///|
@@ -228,8 +340,8 @@ fn TmReceiver::hand_on(
 ) -> Unit {
   let header = frame.header
   let (master, channel) = self.channels_of(header.scid, header.vcid)
-  count(master, header.master_channel_frame_count, events)
-  count(channel, header.vc_frame_count, events)
+  ignore(count(master, header.master_channel_frame_count, events))
+  let count_event = count(channel, header.vc_frame_count, events)
   events.push(FrameAccepted(frame~))
   let scid = header.scid
   let vcid = header.vcid
@@ -244,8 +356,48 @@ fn TmReceiver::hand_on(
   }
   if header.sync_flag {
     events.push(VcaSdu(scid~, vcid~, data=frame.data_field()))
-  } else if frame.is_oid() {
-    events.push(OidFrame(scid~, vcid~))
+  } else {
+    if frame.is_oid() {
+      events.push(OidFrame(scid~, vcid~))
+    }
+    match self.extractors[self.master_channel_of(scid)][vcid] {
+      Some(extractor) => extract(extractor, frame, count_event~, events)
+      None => ()
+    }
+  }
+}
+
+///|
+/// Has `extractor` take the data field of `frame`, after what the frame count
+/// of its virtual channel (`count_event`) asks for.
+fn extract(
+  extractor : PacketExtractor,
+  frame : TmFrame,
+  count_event~ : FrameCountEvent,
+  events : Array[TmEvent],
+) -> Unit {
+  let scid = frame.header.scid
+  let vcid = frame.header.vcid
+  match count_event {
+    // The frame that would have continued the packet in progress may be
+    // missing, so nothing more can be done for it.
+    Gap(..) | Resync | OutOfOrder =>
+      for event in extractor.on_frame_loss() {
+        events.push(Extraction(scid~, vcid~, event~))
+      }
+    InOrder | Duplicate => ()
+  }
+  match count_event {
+    // The data field was extracted already, or belongs earlier in the stream.
+    Duplicate | OutOfOrder => ()
+    InOrder | Gap(..) | Resync =>
+      for
+        event in extractor.push_data_field(
+          frame.data_field(),
+          fhp=frame.header.first_header_pointer,
+        ) {
+        events.push(Extraction(scid~, vcid~, event~))
+      }
   }
 }
 
@@ -256,9 +408,16 @@ fn TmReceiver::channels_of(
   scid : Int32,
   vcid : Int32,
 ) -> (ChannelCount, ChannelCount) {
-  for master in self.master_channels {
-    if master.scid == scid {
-      return (master.master, master.virtual_channels[vcid])
+  let master = self.master_channels[self.master_channel_of(scid)]
+  (master.master, master.virtual_channels[vcid])
+}
+
+///|
+/// Where the master channel of spacecraft `scid` is kept.
+fn TmReceiver::master_channel_of(self : TmReceiver, scid : Int32) -> Int32 {
+  for i in 0..<self.master_channels.length() {
+    if self.master_channels[i].scid == scid {
+      return i
     }
   }
   abort(
@@ -267,9 +426,13 @@ fn TmReceiver::channels_of(
 }
 
 ///|
-/// Reports `count` to the frame count of a channel and gathers the statistics
-/// of the frame.
-fn count(state : ChannelCount, count : Int32, events : Array[TmEvent]) -> Unit {
+/// Reports `count` to the frame count of a channel, gathers the statistics
+/// of the frame, and gives what the frame count came to.
+fn count(
+  state : ChannelCount,
+  count : Int32,
+  events : Array[TmEvent],
+) -> FrameCountEvent {
   let event = state.tracker.observe(count)
   if event != InOrder {
     events.push(FrameCount(channel=state.channel, event~))
@@ -279,6 +442,7 @@ fn count(state : ChannelCount, count : Int32, events : Array[TmEvent]) -> Unit {
     state.first_count = count
   }
   state.last_count = count
+  event
 }
 
 ///|
@@ -325,6 +489,8 @@ pub impl Show for TmEvent with fn output(self, logger) {
         "oid frame of virtual channel \{vcid} of spacecraft \{scid}"
       VcaSdu(scid~, vcid~, data~) =>
         "vca_sdu of virtual channel \{vcid} of spacecraft \{scid}: \{data.length()} octets"
+      Extraction(scid~, vcid~, event~) =>
+        "extraction from virtual channel \{vcid} of spacecraft \{scid}: \{event}"
     },
   )
 }
