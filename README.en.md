@@ -4,7 +4,7 @@
 
 CCSDS space packets, TM transfer frames and on-board time codes in pure MoonBit: synchronize a raw byte stream, decode the telemetry frames and extract the space packets they carry. The core is pure computation with no file or network I/O and no third-party dependencies, and builds and tests on the native, wasm, wasm-gc and js backends.
 
-> **Status: under development.** CRC-16/CCSDS, space packets, sequence count tracking, segment reassembly and routing of packets, the CUC, CDS and CCS time codes, the structure and parsing of TM transfer frames, frame acceptance, frame count tracking and the receiver, and packet extraction from TM frames and framing are complete and cross-checked against a reference implementation, an independent calculation or a second implementation; the parts marked "planned" below are not usable yet. Everything implemented is on the `main` branch of the repository; version 0.2.0 on mooncakes does not hold packet extraction and framing yet.
+> **Status: under development.** CRC-16/CCSDS, space packets, sequence count tracking, segment reassembly and routing of packets, the CUC, CDS and CCS time codes, the structure and parsing of TM transfer frames, frame acceptance, frame count tracking and the receiver, and packet extraction from TM frames and framing are complete and cross-checked against a reference implementation, an independent calculation or a second implementation; the parts marked "planned" below are not usable yet. Everything implemented is on the `main` branch of the repository; version 0.2.1 on mooncakes holds everything implemented above.
 
 ## Feature status
 
