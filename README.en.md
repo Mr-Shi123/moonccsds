@@ -4,7 +4,7 @@
 
 CCSDS space packets, TM transfer frames and on-board time codes in pure MoonBit: synchronize a raw byte stream, decode the telemetry frames and extract the space packets they carry. The core is pure computation with no file or network I/O and no third-party dependencies, and builds and tests on the native, wasm, wasm-gc and js backends.
 
-> **Status: under development.** CRC-16/CCSDS, space packets, sequence count tracking, segment reassembly and routing of packets, the CUC, CDS and CCS time codes, the structure and parsing of TM transfer frames, and frame acceptance, frame count tracking and the receiver are complete and cross-checked against a reference implementation or an independent calculation; the parts marked "planned" below are not usable yet. Everything implemented is on the `main` branch of the repository; version 0.1.0 on mooncakes holds CRC-16 and space packets only, the rest follows with the next release.
+> **Status: under development.** CRC-16/CCSDS, space packets, sequence count tracking, segment reassembly and routing of packets, the CUC, CDS and CCS time codes, the structure and parsing of TM transfer frames, and frame acceptance, frame count tracking and the receiver are complete and cross-checked against a reference implementation or an independent calculation; the parts marked "planned" below are not usable yet. Everything implemented is on the `main` branch of the repository; version 0.2.0 on mooncakes holds everything implemented above.
 
 ## Feature status
 
@@ -82,7 +82,7 @@ For debugging, `packet.dump()` returns a multi-line text: the octets in hexadeci
 
 ### Time codes
 
-Import the package `Mr-Shi123/moonccsds/timecode` (it arrives on mooncakes with the next release):
+Import the package `Mr-Shi123/moonccsds/timecode`:
 
 ```json
 import {
@@ -278,7 +278,7 @@ apid 66: 3 octets
 
 ### TM transfer frames
 
-Import the package `Mr-Shi123/moonccsds/tm` (it arrives on mooncakes with the next release as well):
+Import the package `Mr-Shi123/moonccsds/tm`:
 
 ```json
 import {

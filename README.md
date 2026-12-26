@@ -4,7 +4,7 @@
 
 CCSDS 空间包、TM 遥测传输帧和星载时间码的纯 MoonBit 实现：从原始字节流中同步并解出遥测帧、提取空间包。核心代码只做纯计算，不含文件和网络 I/O，不依赖第三方库，native、wasm、wasm-gc、js 四个后端都能构建和测试。
 
-> **状态：开发中。** CRC-16/CCSDS、空间包、包的序列计数跟踪、分段重组和分发，CUC、CDS 和 CCS 时间码，TM 传输帧的结构和解析，以及帧验收、帧计数跟踪和接收器已经完成，并与参考实现或独立计算做了差分对照；标为"计划中"的部分还不能用。已实现的功能都在仓库的 `main` 分支上；mooncakes 上的 0.1.0 只含 CRC-16 和空间包，其余要等下一次发布。
+> **状态：开发中。** CRC-16/CCSDS、空间包、包的序列计数跟踪、分段重组和分发，CUC、CDS 和 CCS 时间码，TM 传输帧的结构和解析，以及帧验收、帧计数跟踪和接收器已经完成，并与参考实现或独立计算做了差分对照；标为"计划中"的部分还不能用。已实现的功能都在仓库的 `main` 分支上；mooncakes 上的 0.2.0 包含上面已实现的全部内容。
 
 ## 功能状态
 
@@ -81,7 +81,7 @@ try @packet.parse_packet(buffer[:]) catch {
 
 ### 时间码
 
-导入子包 `Mr-Shi123/moonccsds/timecode`（要等下一次发布才会出现在 mooncakes 上）：
+导入子包 `Mr-Shi123/moonccsds/timecode`：
 
 ```json
 import {
@@ -277,7 +277,7 @@ apid 66: 3 octets
 
 ### TM 传输帧
 
-导入子包 `Mr-Shi123/moonccsds/tm`（同样要等下一次发布才会出现在 mooncakes 上）：
+导入子包 `Mr-Shi123/moonccsds/tm`：
 
 ```json
 import {
