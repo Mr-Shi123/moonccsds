@@ -236,8 +236,8 @@ pub impl Show for SequenceEvent with fn output(self, logger) {
 ///|
 /// The packet sequence count a sender gives to the consecutive packets of one
 /// APID. It counts modulo 16384, so 16383 is followed by 0.
-pub struct SequenceCounter {
-  priv mut value : Int32
+struct SequenceCounter {
+  mut value : Int32
 }
 
 ///|

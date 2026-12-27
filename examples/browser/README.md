@@ -9,6 +9,12 @@ python -m http.server 8000 --bind 127.0.0.1
 
 打开 [本地解码器](http://127.0.0.1:8000/examples/browser/)，点击「载入样例」。这会加载 [sample.tm](../data/sample.tm)，将帧长设为 1115 字节，启用 ASM 和 FECF。预期收到 5 帧（含 1 帧 OID），在 2 条虚拟信道上提取 6 个空间包，CRC 失败数为 0。
 
+![传输帧表，偏移 2242 的第三帧只含空闲数据](../../docs/images/browser-frames.png)
+
+点击「空间包」查看每个包的 APID、序列计数、长度和数据域预览。APID 43 的包长 1,513 字节，包尾位于偏移 4480 的帧中。
+
+![空间包表中 APID 43 的长包已完整接收](../../docs/images/browser-packets.png)
+
 也可以拖入自己的 `.tm` 或 `.bin` 文件，或通过「选择文件」打开。修改参数后页面会自动重新解码。
 
 - 帧长不包含 4 字节的 ASM，含 FECF 时需计入末尾 2 字节。无 ASM 时，文件从第一帧的首字节开始，按固定长度切分。

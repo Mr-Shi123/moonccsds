@@ -1,6 +1,6 @@
 # 测试与复现
 
-在仓库根目录运行以下命令。用于 1.0.0 验证的工具链为 `moon 0.1.20261126`、`moonc v1.0.0-rc1+3c0520448`，native 目标还需要 C 编译器。首次同步依赖需要联网。常规 MoonBit 测试直接使用已提交的向量，不读本地 JSON，不需要安装 Python。
+在仓库根目录运行以下命令。用于 0.4.0 验证的工具链为 `moon 0.1.20261218`、`moonc v1.0.0-rc3+59b6157b9`，native 目标还需要 C 编译器。首次同步依赖需要联网。常规 MoonBit 测试直接使用已提交的向量，不读本地 JSON，不需要安装 Python。
 
 ## 构建与回归
 
@@ -70,9 +70,9 @@ moon run examples/deframer_bench --target wasm --release --deny-warn
 
 | 后端 | 七轮 MB/s，按测量顺序 | 中位数 MB/s |
 | --- | --- | ---: |
-| native | 124.70、122.27、121.71、123.38、120.27、123.94、122.56 | 122.56 |
-| wasm（moonrun） | 60.84、59.70、62.02、62.77、61.27、60.13、63.55 | 61.27 |
+| native | 122.36、122.97、122.62、120.44、121.31、121.21、122.66 | 122.36 |
+| wasm（moonrun） | 62.61、63.54、67.37、67.69、67.65、68.37、67.29 | 67.37 |
 
 ## 安装冒烟验证
 
-在仓库之外新建工程，照 [README 快速上手](../README.md#安装与快速上手) 安装指定版本。确认新工程的 `moon.mod` 含 `Mr-Shi123/moonccsds@1.0.0`，并且没有指向源码仓库的路径依赖。分别加上 `--target native`、`--target wasm`、`--target wasm-gc`、`--target js` 运行 `moon run cmd/main`，四次都应打印同一条 APID、序列号和包长。
+在仓库之外新建工程，照 [README 快速上手](../README.md#安装与快速上手) 安装指定版本。确认新工程的 `moon.mod` 含 `Mr-Shi123/moonccsds@0.4.0`，并且没有指向源码仓库的路径依赖。分别加上 `--target native`、`--target wasm`、`--target wasm-gc`、`--target js` 运行 `moon run cmd/main`，四次都应打印同一条 APID、序列号和包长。

@@ -1,19 +1,24 @@
 # moonccsds
 
+[![CI](https://github.com/Mr-Shi123/moonccsds/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Mr-Shi123/moonccsds/actions/workflows/ci.yml)
+[![Mooncakes 0.4.0](https://img.shields.io/badge/Mooncakes-0.4.0-076d67)](https://mooncakes.io/docs/Mr-Shi123/moonccsds%400.4.0)
+[![License Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-3065a7)](https://github.com/Mr-Shi123/moonccsds/blob/main/LICENSE)
+
 [简体中文](https://github.com/Mr-Shi123/moonccsds/blob/main/README.md) · **English** · [Mooncakes](https://mooncakes.io/docs/Mr-Shi123/moonccsds) · [Changelog](CHANGELOG.md)
 
 Find TM transfer frames in a binary capture, recover CCSDS space packets per virtual channel, then read mission-specific time codes and application data. Use the library for offline analysis, simulation or integration tests. The MoonBit core runs on native, wasm, wasm-gc and js.
 
-**Upgrading to 1.0.0**　Optional CDS submillisecond fields now count microseconds or picoseconds. Earlier versions treated both as binary fractions. Check the [migration notes](CHANGELOG.md) before reading data written by earlier releases. Seven-byte CDS is unchanged.
+**Upgrading to 0.4.0**　Optional CDS submillisecond fields now count microseconds or picoseconds. Earlier versions treated both as binary fractions. Check the [migration notes](CHANGELOG.md) before reading data written by earlier releases. Seven-byte CDS is unchanged.
 
 ## Install and run
 
-These commands use the MoonBit 1.0.0-rc1 toolchain. For an existing project, run just the last command.
+These steps use `moonc v1.0.0-rc3+59b6157b9`. In an existing project, start at `moon update` in the project root. `moon add` also resolves `moonbitlang/async` for the native tools.
 
 ```sh
 moon new telemetry_demo
 cd telemetry_demo
-moon add Mr-Shi123/moonccsds@1.0.0
+moon update
+moon add Mr-Shi123/moonccsds@0.4.0
 ```
 
 Use the following `cmd/main/moon.pkg`.
@@ -63,6 +68,14 @@ The [clause index](docs/standards.md) lists verified, implemented, missing and i
 
 ## Decode a capture from the command line
 
+The CLI, captures and browser demo live in the source repository. For a fresh checkout, use the tag matching the installed version.
+
+```sh
+git clone --branch v0.4.0 --depth 1 https://github.com/Mr-Shi123/moonccsds.git
+cd moonccsds
+moon update
+```
+
 Run these commands from the repository root. The first two print one JSON object per record. The third prints a summary. The last shows timestamps and payloads for APID 42.
 
 ```sh
@@ -83,11 +96,17 @@ The [sample capture](examples/data/sample.tm) has five frames across two virtual
 
 Run `moon run examples/decode_capture --target native` to follow the decoder or `moon run examples/generate_sample --target native` to regenerate the capture. Only the native CLI and file examples use `moonbitlang/async` for I/O. Try `moon run examples/packet_stream --target wasm` for in-memory framing and extraction, also available on native, wasm-gc and js. See the [drag-and-drop browser example](examples/browser/README.md) and [differential vector instructions](vectors/README.md).
 
+## Browser preview
+
+[Start the local decoder](examples/browser/README.md), load the sample with **载入样例**, then select **空间包** (packets). The long packet on APID 43 spans an idle frame and completes in the frame at offset 4480. You can also drop a local `.tm` or `.bin` file onto the page. The data stays in the browser.
+
+![Browser sample with five frames, six packets, two virtual channels and zero CRC failures](docs/images/browser-packets.png)
+
 ## Tests and measured throughput
 
 Run `moon test --target all --deny-warn` at the repository root. All 306 tests pass on each backend in debug and release modes. Hand calculations, deterministic randomized tests, independent reference implementations and CLI tests cover bit fields, chunk boundaries, spanning packets and malformed inputs. The [testing guide](docs/testing.md) explains vector regeneration, known differences and CI.
 
-The [deframer benchmark](examples/deframer_bench/main.mbt) measured **122.56 MB/s native and 61.27 MB/s wasm** in release mode on Windows x64, Intel Core i9-11900K, `moonc v1.0.0-rc1+3c0520448`. Each run processed 11,458,560 bytes with ASM and FECF in 64 KiB chunks. Figures are medians of seven runs after one warm-up. One MB is 1,000,000 bytes. Timing covers in-memory synchronization, CRC and frame event production. Disk I/O, packet extraction and JSON are excluded.
+The [deframer benchmark](examples/deframer_bench/main.mbt) measured **122.36 MB/s native and 67.37 MB/s wasm** in release mode on Windows x64, Intel Core i9-11900K, `moonc v1.0.0-rc3+59b6157b9`. Each run processed 11,458,560 bytes with ASM and FECF in 64 KiB chunks. Figures are medians of seven runs after one warm-up. One MB is 1,000,000 bytes. Timing covers in-memory synchronization, CRC and frame event production. Disk I/O, packet extraction and JSON are excluded.
 
 ## Limits and related projects
 

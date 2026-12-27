@@ -3,7 +3,7 @@
 
 ///|
 /// Where the packets of one APID go.
-struct Route {
+priv struct Route {
   secondary_header_len : Int32
   handle : (PacketRef, BytesView) -> Unit
 }
@@ -18,9 +18,9 @@ struct Route {
 /// go to the default handler; when there is none they are dropped. Idle
 /// packets are routed like any other, so filter them first if they are not
 /// wanted.
-pub struct PacketRouter {
-  priv routes : Map[Int32, Route]
-  priv mut default : ((PacketRef, BytesView) -> Unit)?
+struct PacketRouter {
+  routes : Map[Int32, Route]
+  mut default : ((PacketRef, BytesView) -> Unit)?
 }
 
 ///|

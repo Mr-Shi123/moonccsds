@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "Mr-Shi123/moonccsds/tm"
 
 import {
@@ -189,9 +189,7 @@ pub fn OcfReport::raw(Self) -> BytesView
 pub fn OcfReport::to_string(Self) -> String
 pub impl Show for OcfReport
 
-pub struct OidSequence {
-  // private fields
-}
+type OidSequence
 pub fn OidSequence::fill(Self, FixedArray[Byte], offset? : Int32, count~ : Int32) -> Unit
 pub fn OidSequence::matches(Self, BytesView) -> Bool
 pub fn OidSequence::new() -> Self

@@ -1,19 +1,24 @@
 # moonccsds
 
+[![CI](https://github.com/Mr-Shi123/moonccsds/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Mr-Shi123/moonccsds/actions/workflows/ci.yml)
+[![Mooncakes 0.4.0](https://img.shields.io/badge/Mooncakes-0.4.0-076d67)](https://mooncakes.io/docs/Mr-Shi123/moonccsds%400.4.0)
+[![License Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-3065a7)](https://github.com/Mr-Shi123/moonccsds/blob/main/LICENSE)
+
 **简体中文** · [English](https://github.com/Mr-Shi123/moonccsds/blob/main/README.en.md) · [Mooncakes](https://mooncakes.io/docs/Mr-Shi123/moonccsds) · [版本记录](CHANGELOG.md)
 
 从地面站采集的二进制字节流中找出 TM 遥测传输帧，按虚拟信道还原 CCSDS 空间包，再按任务约定读取时间码和应用数据。可用于离线分析、仿真回放和集成测试。核心库用 MoonBit 实现，支持 native、wasm、wasm-gc 和 js。
 
-**1.0.0 迁移提示**　带可选子毫秒段的 CDS 现在按微秒或皮秒计数。旧版按二进制小数解释这两段。若曾用旧版写入此类时间码，请先核对数据来源和[换算说明](CHANGELOG.md)。七字节 CDS 不受影响。
+**0.4.0 迁移提示**　带可选子毫秒段的 CDS 现在按微秒或皮秒计数。旧版按二进制小数解释这两段。若曾用旧版写入此类时间码，请先核对数据来源和[换算说明](CHANGELOG.md)。七字节 CDS 不受影响。
 
 ## 安装与快速上手
 
-以下命令使用 MoonBit 1.0.0-rc1 工具链。在已有项目中只需执行最后一条命令。
+以下步骤使用 `moonc v1.0.0-rc3+59b6157b9`。已有工程可在工程根目录从 `moon update` 开始。`moon add` 会一并解析 native 工具所需的 `moonbitlang/async`。
 
 ```sh
 moon new telemetry_demo
 cd telemetry_demo
-moon add Mr-Shi123/moonccsds@1.0.0
+moon update
+moon add Mr-Shi123/moonccsds@0.4.0
 ```
 
 将 `cmd/main/moon.pkg` 设为
@@ -63,6 +68,14 @@ fn main {
 
 ## 命令行解码
 
+命令行、样例数据和浏览器示例都在源码仓库中。首次运行时，在新目录检出与安装版本相同的标签。
+
+```sh
+git clone --branch v0.4.0 --depth 1 https://github.com/Mr-Shi123/moonccsds.git
+cd moonccsds
+moon update
+```
+
 在仓库根目录运行。前两条命令按行输出 JSON，第三条打印汇总，最后一条只看 APID 42 的时间和载荷。
 
 ```sh
@@ -83,11 +96,17 @@ moon run cmd/moonccsds --target native -- packets examples/data/sample.tm --fram
 
 用 `moon run examples/decode_capture --target native` 查看帧和包的解析过程。用 `moon run examples/generate_sample --target native` 重新生成样例。只有 native 工具和文件示例使用 `moonbitlang/async` 读写数据。`moon run examples/packet_stream --target wasm` 在内存中组帧并拆包，也支持 native、wasm-gc 和 js。另有[浏览器拖放示例](examples/browser/README.md)和[差分向量生成及校验说明](vectors/README.md)。
 
+## 浏览器预览
+
+[启动本地解码器](examples/browser/README.md)，点击「载入样例」并切换到「空间包」。样例中 APID 43 的长包跨过一帧 OID，直到偏移 4480 的帧才接收完整。也可以拖入自己的 `.tm` 或 `.bin` 文件，数据在浏览器内处理。
+
+![浏览器解析样例，共 5 帧、6 个空间包、2 条虚拟信道，CRC 失败数为 0](docs/images/browser-packets.png)
+
 ## 测试与实测吞吐
 
 在仓库根目录执行 `moon test --target all --deny-warn`。四个后端在调试和发布模式下各通过 306 项测试。手算边界、固定种子随机输入、独立参考实现和命令行测试分别覆盖位域、切块、跨帧包与坏输入。[测试说明](docs/testing.md)包括向量重建、已知差异和 CI 复跑方法。
 
-在 Windows x64、Intel Core i9-11900K、`moonc v1.0.0-rc1+3c0520448` 上，用 [deframer_bench](examples/deframer_bench/main.mbt) 测量内存解帧。每轮 11,458,560 字节，含 ASM 和 FECF，64 KiB 分块，预热 1 轮后取 7 轮中位数。**native 122.56 MB/s，wasm 61.27 MB/s**。均为发布模式，1 MB = 1,000,000 字节。计时包括搜索、CRC 和产出帧事件，不计磁盘、拆包或 JSON。
+在 Windows x64、Intel Core i9-11900K、`moonc v1.0.0-rc3+59b6157b9` 上，用 [deframer_bench](examples/deframer_bench/main.mbt) 测量内存解帧。每轮 11,458,560 字节，含 ASM 和 FECF，64 KiB 分块，预热 1 轮后取 7 轮中位数。**native 122.36 MB/s，wasm 67.37 MB/s**。均为发布模式，1 MB = 1,000,000 字节。计时包括搜索、CRC 和产出帧事件，不计磁盘、拆包或 JSON。
 
 ## 限制与相邻项目
 

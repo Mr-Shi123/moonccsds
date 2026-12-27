@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "Mr-Shi123/moonccsds/packet"
 
 import {
@@ -92,9 +92,7 @@ pub fn PacketRef::total_length(Self) -> Int32
 pub fn PacketRef::user_data(Self, secondary_header_len? : Int32) -> BytesView?
 pub impl Show for PacketRef
 
-pub struct PacketRouter {
-  // private fields
-}
+type PacketRouter
 pub fn PacketRouter::new() -> Self
 pub fn PacketRouter::on_apid(Self, apid~ : Int32, handler~ : (PacketRef, BytesView) -> Unit, secondary_header_len? : Int32) -> Unit raise PacketError
 pub fn PacketRouter::on_unregistered(Self, handler~ : (PacketRef, BytesView) -> Unit) -> Unit
@@ -120,8 +118,6 @@ pub impl Show for ReassemblyEvent
 
 type ReassemblyState
 
-type Route
-
 pub struct SegmentReassembler {
   max_buffer : Int32
   // private fields
@@ -132,9 +128,7 @@ pub fn SegmentReassembler::is_reassembling(Self) -> Bool
 pub fn SegmentReassembler::new(max_buffer? : Int32) -> Self raise PacketError
 pub fn SegmentReassembler::observe(Self, flags~ : SequenceFlags, sequence_count~ : Int32, data~ : BytesView) -> Array[ReassemblyEvent]
 
-pub struct SequenceCounter {
-  // private fields
-}
+type SequenceCounter
 pub fn SequenceCounter::current(Self) -> Int32
 pub fn SequenceCounter::new(value? : Int32) -> Self raise PacketError
 pub fn SequenceCounter::next(Self) -> Int32

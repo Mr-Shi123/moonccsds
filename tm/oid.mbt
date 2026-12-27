@@ -14,8 +14,8 @@
 /// An instance stands for one stream of frames. Each octet taken, matched or
 /// written advances the sequence; an OID frame that is not seen skips the
 /// octets it would have carried.
-pub struct OidSequence {
-  priv mut state : UInt32
+struct OidSequence {
+  mut state : UInt32
 }
 
 ///|

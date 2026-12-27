@@ -1,18 +1,25 @@
 # Changelog
 
-## 1.0.0 · 2026-12-27
+## 0.4.0 · 2026-12-27
 
 ### Added
 
 - Read TM captures from files or binary stdin with the native [CLI](README.en.md#decode-a-capture-from-the-command-line). Export frames and complete non-idle packets as JSON Lines or print channel and APID statistics. Decode CUC and CDS packet timestamps.
 - Inspect an unknown channel roster with `FrameAcceptor::all_channels`. The explicit allowlist constructor still starts empty.
-- Added a reproducible five-frame capture, expected JSONL, in-memory round trip, browser viewer, deframer benchmark and [differential vectors](vectors/README.md). See the [standards index](docs/standards.md) and [test instructions](docs/testing.md).
+- Added a reproducible five-frame capture, expected JSONL, in-memory round trip, deframer benchmark and [differential vectors](vectors/README.md). See the [standards index](docs/standards.md) and [test instructions](docs/testing.md).
+- The [browser example](examples/browser/README.md) shows how to load the sample or a local capture and inspect frames and packets.
+
+### Toolchain and API compatibility
+
+- Updated the development and CI toolchain to `moonc v1.0.0-rc3+59b6157b9`.
+- For RC3 compatibility, `PacketRouter`, `SequenceCounter` and `OidSequence` now use opaque types to keep their fields private. Their public `::new` constructors and methods retain the same signatures.
+- The internal `Route` record is now private and no longer appears in the generated package interface. Register handlers through `PacketRouter::on_apid`.
 
 ### CDS migration / CDS 迁移
 
 [CCSDS 301.0-B-4 §3.3.2 and Annex A](https://ccsds.org/Pubs/301x0b4e1.pdf) define decimal units within each millisecond. Earlier releases treated the optional segment as a binary fraction. This changes validation, nanosecond conversions and display. The wire widths, public field names, CUC and CDS without optional fields stay unchanged.
 
-| Layout | Input in 1.0.0 | Nanoseconds within the millisecond |
+| Layout | Input in 0.4.0 | Nanoseconds within the millisecond |
 | --- | --- | --- |
 | `Absent` | 0 | 0 |
 | `Bits16` | 0–999 microseconds | count × 1,000 |
