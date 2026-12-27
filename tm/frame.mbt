@@ -54,6 +54,7 @@ pub fn TmSecondaryHeader::as_bytes(self : TmSecondaryHeader) -> BytesView {
 }
 
 ///|
+/// Writes the total length, version and hexadecimal data field.
 pub impl Show for TmSecondaryHeader with fn output(self, logger) {
   logger <+
     "secondary header of \{self.length()} octets, version \{self.version}, data field \{hex(self.data_field())}"
@@ -111,6 +112,7 @@ fn OcfReport::view(bytes : BytesView) -> OcfReport {
 }
 
 ///|
+/// Displays the report type, SDLS flag and raw control field in hex.
 pub impl Show for OcfReport with fn output(self, logger) {
   let kind = if self.is_type_2_report { "type-2" } else { "type-1" }
   logger <+
@@ -280,6 +282,7 @@ pub fn TmFrame::check_fecf(self : TmFrame) -> Bool {
 }
 
 ///|
+/// Shows the header and lengths of the frame and its data field.
 pub impl Show for TmFrame with fn output(self, logger) {
   logger <+
     "tm transfer frame of \{self.length()} octets: \{self.header} data field \{self.data_field().length()} octets"

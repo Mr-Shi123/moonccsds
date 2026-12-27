@@ -217,6 +217,23 @@ test "build enforces the maximum packet length" {
 }
 
 ///|
+test "a mission limit cannot widen the 16-bit packet length field" {
+  let options = @packet.PacketOptions::new(max_packet_length=65543)
+  let header = @packet.PacketPrimaryHeader::new(apid=7)
+  let payload = Bytes::make(65536, b'x')
+  let wire = @packet.build_packet(header~, user_data=payload, options~)
+  let (parsed, size) = @packet.parse_packet(wire[:])
+  assert_eq(size, 65542)
+  assert_eq(parsed.header.data_length, 65535)
+  expect_error(
+    () => {
+      ignore(@packet.build_packet(header~, user_data=payload + b"x", options~))
+    },
+    "packet: length 65543 exceeds the maximum of 65542",
+  )
+}
+
+///|
 test "built packets parse back byte for byte" {
   let rng = { state: 0x13198A2E03707344, }
   for _ in 0..<500 {

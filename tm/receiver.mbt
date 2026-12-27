@@ -149,10 +149,12 @@ pub fn TmReceiver::with_extraction(
   options~ : @packet.PacketOptions = @packet.PacketOptions::new(),
   deliver_incomplete~ : Bool = false,
 ) -> TmReceiver {
-  let extractors = Array::makei(self.master_channels.length(), fn(_) {
-    Array::makei(MAX_VCID + 1, fn(_) {
-      Some(PacketExtractor::new(options~, deliver_incomplete~))
-    })
+  let extractors = Array::makei(self.master_channels.length(), fn(i) {
+    let channels = Array::make(MAX_VCID + 1, None)
+    for vcid in self.acceptor.master_channels[i].vcids {
+      channels[vcid] = Some(PacketExtractor::new(options~, deliver_incomplete~))
+    }
+    channels
   })
   { ..self, extractors, }
 }
@@ -183,13 +185,14 @@ pub fn TmReceiver::with_vc_extraction(
 }
 
 ///|
-/// The extractor of virtual channel `vcid` of spacecraft `scid`, when packets
-/// are extracted from it.
+/// The extractor of virtual channel `vcid` of spacecraft `scid`. Returns
+/// `None` for unknown channels and channels with extraction disabled.
 pub fn TmReceiver::extractor(
   self : TmReceiver,
   scid : Int32,
   vcid : Int32,
 ) -> PacketExtractor? {
+  guard vcid >= 0 && vcid <= MAX_VCID else { return None }
   for i in 0..<self.master_channels.length() {
     if self.master_channels[i].scid == scid {
       return self.extractors[i][vcid]
@@ -468,6 +471,7 @@ fn new_count(channel : CountChannel, max_gap~ : Int32) -> ChannelCount {
 }
 
 ///|
+/// Identifies the spacecraft and, for a virtual channel, the VCID.
 pub impl Show for CountChannel with fn output(self, logger) {
   logger.write_string(
     match self {
@@ -478,6 +482,7 @@ pub impl Show for CountChannel with fn output(self, logger) {
 }
 
 ///|
+/// Describes a reception decision, channel event or extraction result.
 pub impl Show for TmEvent with fn output(self, logger) {
   logger.write_string(
     match self {
@@ -499,6 +504,7 @@ pub impl Show for TmEvent with fn output(self, logger) {
 }
 
 ///|
+/// Lists the physical channel and spacecraft accepted by the receiver.
 pub impl Show for TmReceiver with fn output(self, logger) {
   logger <+ "receiver with an \{self.acceptor}"
 }

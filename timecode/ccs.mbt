@@ -22,6 +22,7 @@ pub(all) enum CcsCalendar {
 }
 
 ///|
+/// Names the calendar representation of the date within the year.
 pub impl Show for CcsCalendar with fn output(self, logger) {
   logger.write_string(
     match self {
@@ -36,6 +37,7 @@ pub impl Show for CcsCalendar with fn output(self, logger) {
 /// how many subsecond segments follow the seconds.
 #derive(Eq, Debug)
 pub(all) struct CcsLayout {
+  /// How the two octets following the year identify a date within it.
   calendar : CcsCalendar
   /// Subsecond segments, 0 to 6: the time code resolves a second, then
   /// 10^-2 seconds down to 10^-12 seconds.
@@ -48,8 +50,14 @@ pub fn CcsLayout::new(
   calendar~ : CcsCalendar = MonthAndDay,
   resolution~ : Int32 = 0,
 ) -> CcsLayout raise TimecodeError {
-  check_field("resolution", resolution, 0, MAX_RESOLUTION)
-  { calendar, resolution, }
+  let layout : CcsLayout = { calendar, resolution, }
+  layout.validate()
+  layout
+}
+
+///|
+fn CcsLayout::validate(self : CcsLayout) -> Unit raise TimecodeError {
+  check_field("resolution", self.resolution, 0, MAX_RESOLUTION)
 }
 
 ///|
@@ -71,6 +79,7 @@ fn resolution_unit(resolution : Int32) -> String {
 }
 
 ///|
+/// Describes the date representation and subsecond resolution.
 pub impl Show for CcsLayout with fn output(self, logger) {
   logger.write_string(
     "\{self.calendar}, resolution \{resolution_unit(self.resolution)}",
@@ -121,6 +130,8 @@ pub fn CcsTime::new(
   allow_leap_second~ : Bool = false,
   preamble_octets~ : Int32 = 1,
 ) -> CcsTime raise TimecodeError {
+  layout.validate()
+  date.validate()
   check_field("preamble_octets", preamble_octets, 0, 1)
   check_field("hour", hour, 0, 23)
   check_field("minute", minute, 0, 59)
@@ -154,7 +165,10 @@ pub fn CcsTime::decode(
   allow_leap_second~ : Bool = false,
 ) -> (CcsTime, Int32) raise TimecodeError {
   let (layout, preamble_octets) = match layout {
-    Some(layout) => (layout, 0)
+    Some(layout) => {
+      layout.validate()
+      (layout, 0)
+    }
     None => {
       let first = octet(data, offset, needed=1)
       let id = (first >> 4) & 7
@@ -423,6 +437,7 @@ fn CcsTime::describe(self : CcsTime) -> String {
 }
 
 ///|
+/// Formats the UTC date and time with all encoded fractional digits.
 pub impl Show for CcsTime with fn output(self, logger) {
   logger.write_string(self.describe())
 }

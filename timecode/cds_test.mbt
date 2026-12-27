@@ -6,9 +6,9 @@ test "hand-computed CDS time codes decode and re-encodes" {
   // P-field 0x41 = 0 100 0 0 01: no extension, CDS, the 1958 epoch, a 16-bit
   // day segment and a 16-bit submillisecond segment (301.0-B-4
   // section 3.3.2). Day 0x111F is 4383, which is 1970-01-01; 0x05265818 is
-  // 86,399,000 ms of day, one second before midnight; 0x8000 is half a
+  // 86,399,000 ms of day, one second before midnight; 500 us is half a
   // millisecond.
-  let wire = b"\x41\x11\x1F\x05\x26\x58\x18\x80\x00"
+  let wire = b"\x41\x11\x1F\x05\x26\x58\x18\x01\xF4"
   let (stamp, consumed) = @timecode.CdsTime::decode(wire[:])
   assert_eq(consumed, 9)
   assert_eq(
@@ -21,13 +21,10 @@ test "hand-computed CDS time codes decode and re-encodes" {
   assert_eq(stamp.length(), 9)
   assert_eq(stamp.day, 4383U)
   assert_eq(stamp.ms_of_day, 86399000U)
-  assert_eq(stamp.submilliseconds, 0x8000U)
-  assert_eq(stamp.to_parts(), (4383U, 86399000U, 0x8000U))
+  assert_eq(stamp.submilliseconds, 500U)
+  assert_eq(stamp.to_parts(), (4383U, 86399000U, 500U))
   assert_eq(stamp.encode(), wire)
-  assert_eq(
-    stamp.to_string(),
-    "CDS 1970-01-01T23:59:59.000 + 0x8000/0x10000 ms UTC",
-  )
+  assert_eq(stamp.to_string(), "CDS 1970-01-01T23:59:59.000 + 500 us UTC")
   assert_eq(stamp.to_milliseconds_since_epoch(), 378777599000L)
   assert_eq(stamp.to_nanoseconds_since_epoch(), 378777599000500000L)
   assert_eq(stamp.to_unix_milliseconds(), 86399000L)
@@ -42,7 +39,7 @@ test "hand-computed CDS time codes decode and re-encodes" {
       layout=stamp.layout,
       day=4383U,
       ms_of_day=86399000U,
-      submilliseconds=0x8000U,
+      submilliseconds=500U,
     ),
     stamp,
   )
@@ -69,8 +66,8 @@ test "every layout decodes from its P-field and re-encodes byte for byte" {
   // submillisecond segment (section 3.3.2).
   let segments = [
     (0, @timecode.SubmillisecondSegment::Absent, b""),
-    (1, @timecode.SubmillisecondSegment::Bits16, b"\x39\x05"),
-    (2, @timecode.SubmillisecondSegment::Bits32, b"\xD2\x02\x96\x49"),
+    (1, @timecode.SubmillisecondSegment::Bits16, b"\x01\x39"),
+    (2, @timecode.SubmillisecondSegment::Bits32, b"\x07\x5B\xCD\x15"),
   ]
   for agency in [0, 1] {
     for day_bits in [16, 24] {
@@ -126,47 +123,63 @@ test "every layout decodes from its P-field and re-encodes byte for byte" {
 }
 
 ///|
-test "the submillisecond segment is a binary fraction of a millisecond" {
-  // 2^-16 ms is 15.26 picoseconds, so 0x0001 leaves 15 nanoseconds after
-  // cutting off.
+test "CDS uses microseconds or picoseconds within a millisecond" {
   let (one, _) = @timecode.CdsTime::decode(
     b"\x41\x00\x00\x00\x00\x00\x01\x00\x01"[:],
   )
   assert_eq(one.to_milliseconds_since_epoch(), 1L)
-  assert_eq(one.to_nanoseconds_since_epoch(), 1000015L)
-  assert_eq(
-    one.to_string(),
-    "CDS 1958-01-01T00:00:00.001 + 0x0001/0x10000 ms UTC",
-  )
-  // 0xFFFF is 65,535 steps of 2^-16 ms: 999,984 nanoseconds.
+  assert_eq(one.to_nanoseconds_since_epoch(), 1001000L)
+  assert_eq(one.to_string(), "CDS 1958-01-01T00:00:00.001 + 1 us UTC")
   let (many, _) = @timecode.CdsTime::decode(
-    b"\x41\x00\x00\x00\x00\x00\x01\xFF\xFF"[:],
+    b"\x41\x00\x00\x00\x00\x00\x01\x03\xe7"[:],
   )
-  assert_eq(many.to_nanoseconds_since_epoch(), 1000000L + 999984L)
-  // 32 bits resolve 0.23 picoseconds: 0xFFFFFFFF is one step short of a
-  // millisecond, and 999,999 nanoseconds remain.
+  assert_eq(many.to_nanoseconds_since_epoch(), 1999000L)
   let (fine, _) = @timecode.CdsTime::decode(
-    b"\x42\x00\x00\x00\x00\x00\x01\xFF\xFF\xFF\xFF"[:],
+    b"\x42\x00\x00\x00\x00\x00\x01\x3b\x9a\xc9\xff"[:],
   )
   assert_eq(
     fine.layout.submillisecond_segment,
     @timecode.SubmillisecondSegment::Bits32,
   )
-  assert_eq(fine.to_nanoseconds_since_epoch(), 1000000L + 999999L)
-  assert_eq(
-    fine.to_string(),
-    "CDS 1958-01-01T00:00:00.001 + 0xffffffff/0x100000000 ms UTC",
+  assert_eq(fine.to_nanoseconds_since_epoch(), 1999999L)
+  assert_eq(fine.to_string(), "CDS 1958-01-01T00:00:00.001 + 999999999 ps UTC")
+  let (partial, _) = @timecode.CdsTime::decode(
+    b"\x42\x00\x00\x00\x00\x00\x00\x07\x5b\xcd\x15"[:],
   )
-  // The segments of the layout test.
-  assert_eq(one.layout.length(), 8)
-  let (sixteen, _) = @timecode.CdsTime::decode(
-    b"\x41\x00\x00\x00\x00\x00\x00\x39\x05"[:],
+  assert_eq(partial.to_nanoseconds_since_epoch(), 123456L)
+}
+
+///|
+test "CDS rejects submilliseconds that reach the next millisecond" {
+  expect_error(
+    () => {
+      ignore(
+        @timecode.CdsTime::decode(b"\x41\x00\x00\x00\x00\x00\x00\x03\xe8"[:]),
+      )
+    },
+    "time code: submilliseconds is 1000, which does not fit; the largest value is 999",
   )
-  assert_eq(sixteen.to_nanoseconds_since_epoch(), 222732L)
-  let (thirtytwo, _) = @timecode.CdsTime::decode(
-    b"\x42\x00\x00\x00\x00\x00\x00\xD2\x02\x96\x49"[:],
+  let wire = b"\x42\x00\x00\x00\x00\x00\x00\x3b\x9a\xca\x00"
+  let message = "time code: submilliseconds is 1000000000, which does not fit; the largest value is 999999999"
+  expect_error(() => ignore(@timecode.CdsTime::decode(wire[:])), message)
+  let layout = @timecode.CdsLayout::new(submillisecond_segment=Bits32)
+  expect_error(
+    () => ignore(@timecode.CdsTime::decode(wire[1:], layout~)),
+    message,
   )
-  assert_eq(thirtytwo.to_nanoseconds_since_epoch(), 820351L)
+  expect_error(
+    () => {
+      ignore(
+        @timecode.CdsTime::new(
+          layout~,
+          day=0U,
+          ms_of_day=0U,
+          submilliseconds=1000000000U,
+        ),
+      )
+    },
+    message,
+  )
 }
 
 ///|
@@ -175,13 +188,13 @@ test "a time field without its P-field is read by the layout the caller gives" {
     day_bits=24,
     submillisecond_segment=@timecode.SubmillisecondSegment::Bits32,
   )
-  let field = b"\x00\x11\x1F\x05\x26\x58\x18\xD2\x02\x96\x49"
+  let field = b"\x00\x11\x1F\x05\x26\x58\x18\x07\x5B\xCD\x15"
   let (stamp, consumed) = @timecode.CdsTime::decode(field[:], layout~)
   assert_eq(consumed, 11)
   assert_eq(stamp.preamble_octets, 0)
   assert_eq(stamp.length(), 11)
   assert_eq(stamp.day, 4383U)
-  assert_eq(stamp.submilliseconds, 0xD2029649U)
+  assert_eq(stamp.submilliseconds, 123456789U)
   assert_eq(stamp.encode(), field)
   assert_eq(stamp.to_unix_milliseconds(), 86399000L)
   // The layout names the epoch, so nothing is left to ask for.
@@ -200,7 +213,7 @@ test "a time field without its P-field is read by the layout the caller gives" {
 test "every truncated prefix of a time code is TooShort" {
   // P-field 0x46 = 0 100 0 1 10: 24-bit day, 32-bit submilliseconds, so
   // twelve octets.
-  let wire = b"\x46\xFF\xFF\xFF\x05\x26\x5B\xFF\xFF\xFF\xFF\xFF"
+  let wire = b"\x46\xFF\xFF\xFF\x05\x26\x5B\xFF\x3B\x9A\xC9\xFF"
   assert_eq(wire.length(), 12)
   for len = 0; len < wire.length(); len = len + 1 {
     let needed = if len == 0 { 1 } else { 12 }
@@ -249,7 +262,7 @@ test "every truncated prefix of a time code is TooShort" {
   let (whole, consumed) = @timecode.CdsTime::decode(wire[1:], layout~)
   assert_eq(consumed, 11)
   assert_eq(whole.day, 0xFFFFFFU)
-  assert_eq(whole.submilliseconds, 0xFFFFFFFFU)
+  assert_eq(whole.submilliseconds, 999999999U)
 }
 
 ///|
@@ -382,7 +395,7 @@ test "times before 1970 are counted forward from 1958-01-01" {
   assert_eq(last.to_unix_milliseconds(), -1L)
   assert_eq(last.to_unix_nanoseconds(), -1000000L)
   let (half, _) = @timecode.CdsTime::decode(
-    b"\x41\x11\x1E\x05\x26\x5B\xFF\x80\x00"[:],
+    b"\x41\x11\x1E\x05\x26\x5B\xFF\x01\xF4"[:],
   )
   assert_eq(half.to_unix_milliseconds(), -1L)
   assert_eq(half.to_unix_nanoseconds(), -500000L)
@@ -391,7 +404,7 @@ test "times before 1970 are counted forward from 1958-01-01" {
 ///|
 test "the largest time code converts as far as 64 bits reach" {
   // P-field 0x46 = 0 100 0 1 10: 24-bit day, 32-bit submilliseconds.
-  let wire = b"\x46\xFF\xFF\xFF\x05\x26\x5B\xFF\xFF\xFF\xFF\xFF"
+  let wire = b"\x46\xFF\xFF\xFF\x05\x26\x5B\xFF\x3B\x9A\xC9\xFF"
   let (stamp, consumed) = @timecode.CdsTime::decode(wire[:])
   assert_eq(consumed, 12)
   assert_eq(stamp.day, 16777215U)
@@ -408,7 +421,7 @@ test "the largest time code converts as far as 64 bits reach" {
   )
   assert_eq(
     stamp.to_string(),
-    "CDS day=16777215, ms_of_day=86399999, submilliseconds=4294967295, epoch 1958-01-01",
+    "CDS day=16777215, ms_of_day=86399999, submilliseconds=999999999, epoch 1958-01-01",
   )
   // The first day whose nanoseconds since the epoch do not fit is day
   // 106,752. P-field 0x44 = 0 100 0 1 00: a 24-bit day segment.
@@ -482,10 +495,10 @@ test "new checks the parts against the layout" {
     layout~,
     day=4383U,
     ms_of_day=86400000U,
-    submilliseconds=0x8000U,
+    submilliseconds=500U,
     max_ms_of_day=@timecode.MAX_MS_OF_DAY_LEAP,
   )
-  assert_eq(stamp.encode(), b"\x41\x11\x1F\x05\x26\x5C\x00\x80\x00")
+  assert_eq(stamp.encode(), b"\x41\x11\x1F\x05\x26\x5C\x00\x01\xF4")
   expect_error(
     () => {
       ignore(@timecode.CdsTime::new(layout~, day=4383U, ms_of_day=86400000U))
@@ -507,7 +520,7 @@ test "new checks the parts against the layout" {
         ),
       )
     },
-    "time code: submilliseconds is 65536, which does not fit; the largest value is 65535",
+    "time code: submilliseconds is 65536, which does not fit; the largest value is 999",
   )
   // Without a submillisecond segment there is nothing to hold one.
   expect_error(

@@ -27,6 +27,7 @@ pub(all) enum SequenceFlags {
 }
 
 ///|
+/// Decodes the packet type bit. Only 1 selects `Telecommand`.
 pub fn PacketType::from_bit(bit : Int32) -> PacketType {
   if bit == 1 {
     Telecommand
@@ -36,6 +37,7 @@ pub fn PacketType::from_bit(bit : Int32) -> PacketType {
 }
 
 ///|
+/// Encodes telemetry as 0 and telecommand as 1.
 pub fn PacketType::to_bit(self : PacketType) -> Int32 {
   match self {
     Telemetry => 0
@@ -44,6 +46,8 @@ pub fn PacketType::to_bit(self : PacketType) -> Int32 {
 }
 
 ///|
+/// Decodes the two sequence flag bits. Values other than 0, 1 and 2
+/// select `Unsegmented`.
 pub fn SequenceFlags::from_bits(bits : Int32) -> SequenceFlags {
   match bits {
     0 => Continuation
@@ -54,6 +58,7 @@ pub fn SequenceFlags::from_bits(bits : Int32) -> SequenceFlags {
 }
 
 ///|
+/// Returns the two-bit value of the flags before shifting into the header.
 pub fn SequenceFlags::to_bits(self : SequenceFlags) -> Int32 {
   match self {
     Continuation => 0
@@ -64,6 +69,7 @@ pub fn SequenceFlags::to_bits(self : SequenceFlags) -> Int32 {
 }
 
 ///|
+/// Writes the lowercase name of the packet type.
 pub impl Show for PacketType with fn output(self, logger) {
   logger.write_string(
     match self {
@@ -74,6 +80,7 @@ pub impl Show for PacketType with fn output(self, logger) {
 }
 
 ///|
+/// Writes the segment position indicated by the sequence flags.
 pub impl Show for SequenceFlags with fn output(self, logger) {
   logger.write_string(
     match self {
@@ -115,11 +122,13 @@ pub const PACKET_HEADER_LENGTH : Int32 = 6
 pub struct PacketPrimaryHeader {
   /// Packet version number, 3 bits. Version 1 is binary `000`.
   version : Int32
+  /// Whether this packet carries telemetry or a telecommand.
   packet_type : PacketType
   /// Set when a packet secondary header follows the primary header.
   secondary_header_flag : Bool
   /// Application process identifier, 11 bits. All ones marks an idle packet.
   apid : Int32
+  /// Position of this segment within the user data, or `Unsegmented`.
   sequence_flags : SequenceFlags
   /// Packet sequence count, 14 bits. A telecommand packet may carry a packet name here.
   sequence_count : Int32
@@ -233,6 +242,7 @@ pub fn PacketPrimaryHeader::encode(self : PacketPrimaryHeader) -> Bytes {
 }
 
 ///|
+/// Lists the primary header fields together with the total packet length.
 pub impl Show for PacketPrimaryHeader with fn output(self, logger) {
   logger <+
     "pvn=\{self.version} type=\{self.packet_type} secondary_header=\{self.secondary_header_flag} apid=\{self.apid} flags=\{self.sequence_flags} sequence_count=\{self.sequence_count} data_length=\{self.data_length} total=\{self.total_length()}"

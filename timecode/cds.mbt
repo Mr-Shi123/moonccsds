@@ -8,14 +8,14 @@ const CDS_ID : Int32 = 4
 
 ///|
 /// Length of the submillisecond segment of a CDS time code (section 3.3.2).
-/// The segment is a binary fraction of one millisecond.
+/// Counts elapsed microseconds or picoseconds within the current millisecond.
 #derive(Eq, Debug)
 pub(all) enum SubmillisecondSegment {
   /// No submillisecond segment: the time code resolves milliseconds.
   Absent
-  /// 16 bits, which tell milliseconds apart by about 15 picoseconds.
+  /// Microseconds, 0 through 999.
   Bits16
-  /// 32 bits, which tell milliseconds apart by about 0.23 picoseconds.
+  /// Picoseconds, 0 through 999,999,999.
   Bits32
 }
 
@@ -36,6 +36,7 @@ pub fn SubmillisecondSegment::bits(self : SubmillisecondSegment) -> Int32 {
 }
 
 ///|
+/// Reports whether the segment is absent or holds 16 or 32 bits.
 pub impl Show for SubmillisecondSegment with fn output(self, logger) {
   logger.write_string(
     match self {
@@ -53,6 +54,7 @@ pub impl Show for SubmillisecondSegment with fn output(self, logger) {
 pub(all) struct CdsLayout {
   /// Width of the day segment in bits, 16 or 24.
   day_bits : Int32
+  /// Width of the optional segment following the milliseconds of day.
   submillisecond_segment : SubmillisecondSegment
   /// Where the days are counted from.
   epoch : TimeEpoch
@@ -65,10 +67,16 @@ pub fn CdsLayout::new(
   submillisecond_segment~ : SubmillisecondSegment = Absent,
   epoch~ : TimeEpoch = Ccsds,
 ) -> CdsLayout raise TimecodeError {
-  guard day_bits == 16 || day_bits == 24 else {
-    raise FieldOutOfRange(field="day_bits", value=day_bits, min=16, max=24)
+  let layout : CdsLayout = { day_bits, submillisecond_segment, epoch, }
+  layout.validate()
+  layout
+}
+
+///|
+fn CdsLayout::validate(self : CdsLayout) -> Unit raise TimecodeError {
+  guard self.day_bits == 16 || self.day_bits == 24 else {
+    raise FieldOutOfRange(field="day_bits", value=self.day_bits, min=16, max=24)
   }
-  { day_bits, submillisecond_segment, epoch, }
 }
 
 ///|
@@ -79,6 +87,7 @@ pub fn CdsLayout::length(self : CdsLayout) -> Int32 {
 }
 
 ///|
+/// Lists the day width, submillisecond field and reference epoch.
 pub impl Show for CdsLayout with fn output(self, logger) {
   logger.write_string(
     "\{self.day_bits}-bit day segment, submillisecond segment \{self.submillisecond_segment}, epoch \{self.epoch}",
@@ -87,7 +96,7 @@ pub impl Show for CdsLayout with fn output(self, logger) {
 
 ///|
 /// A CDS time code (301.0-B-4 section 3.3): days from an epoch, milliseconds
-/// of the day and, optionally, a binary fraction of a millisecond.
+/// of the day and, optionally, microseconds or picoseconds within the millisecond.
 ///
 /// The time scale is the one of the epoch, UTC for the CCSDS epoch. A day is
 /// taken to be 86400 seconds. A positive leap second is the last second of
@@ -102,8 +111,7 @@ pub struct CdsTime {
   /// Milliseconds of the day: 0 to 86,399,999, or up to 86,400,999 during a
   /// positive leap second.
   ms_of_day : UInt32
-  /// The submillisecond segment, a binary fraction of one millisecond; 0
-  /// when there is none.
+  /// Microseconds in Bits16, picoseconds in Bits32, or zero when absent.
   submilliseconds : UInt32
   /// 1 when the encoded time code carries its P-field, 0 when its layout is
   /// known by other means (section 3.1.1).
@@ -125,14 +133,17 @@ pub fn CdsTime::new(
   max_ms_of_day~ : Int32 = MAX_MS_OF_DAY,
   preamble_octets~ : Int32 = 1,
 ) -> CdsTime raise TimecodeError {
+  layout.validate()
   check_field("preamble_octets", preamble_octets, 0, 1)
   let max_day = max_of_octets(layout.day_bits / 8)
   guard day.to_uint64() <= max_day else {
     raise ValueTooLarge(field="day", value=day.to_uint64(), max=max_day)
   }
-  let max_submilliseconds = max_of_octets(
-    layout.submillisecond_segment.octets(),
-  )
+  let max_submilliseconds = match layout.submillisecond_segment {
+    Absent => 0UL
+    Bits16 => 999UL
+    Bits32 => 999999999UL
+  }
   guard submilliseconds.to_uint64() <= max_submilliseconds else {
     raise ValueTooLarge(
       field="submilliseconds",
@@ -165,7 +176,10 @@ pub fn CdsTime::decode(
   max_ms_of_day~ : Int32 = MAX_MS_OF_DAY,
 ) -> (CdsTime, Int32) raise TimecodeError {
   let (layout, preamble_octets) = match layout {
-    Some(layout) => (layout, 0)
+    Some(layout) => {
+      layout.validate()
+      (layout, 0)
+    }
     None => {
       let first = octet(data, offset, needed=1)
       let id = (first >> 4) & 7
@@ -205,15 +219,15 @@ pub fn CdsTime::decode(
   for i in 0..<layout.submillisecond_segment.octets() {
     submilliseconds = (submilliseconds << 8) | data[sub_start + i].to_uint64()
   }
-  check_ms_of_day(ms_of_day.to_uint(), max_ms_of_day~)
   (
-    {
-      layout,
-      day: day.to_uint(),
-      ms_of_day: ms_of_day.to_uint(),
-      submilliseconds: submilliseconds.to_uint(),
-      preamble_octets,
-    },
+    CdsTime::new(
+      layout~,
+      day=day.to_uint(),
+      ms_of_day=ms_of_day.to_uint(),
+      submilliseconds=submilliseconds.to_uint(),
+      preamble_octets~,
+      max_ms_of_day~,
+    ),
     total,
   )
 }
@@ -364,9 +378,8 @@ fn CdsTime::submilliseconds_in_nanoseconds(self : CdsTime) -> UInt64 {
   let value = self.submilliseconds.to_uint64()
   match self.layout.submillisecond_segment {
     Absent => 0UL
-    // 10^6 / 2^16 = 15625 / 2^10.
-    Bits16 => (value * 15625UL) >> 10
-    Bits32 => (value * 1000000UL) >> 32
+    Bits16 => value * 1000UL
+    Bits32 => value / 1000UL
   }
 }
 
@@ -401,7 +414,7 @@ fn CdsTime::calendar(self : CdsTime) -> (CivilDate, Int64)? {
 }
 
 ///|
-/// `CDS 1970-01-01T23:59:59.000 UTC`, with ` + 0x0001/0x10000 ms` for a
+/// CDS calendar time with an optional microsecond or picosecond count for a
 /// submillisecond segment. When the date does not fit, the parts.
 fn CdsTime::describe(self : CdsTime) -> String {
   let buf = StringBuilder::StringBuilder()
@@ -414,12 +427,12 @@ fn CdsTime::describe(self : CdsTime) -> String {
     Some((date, ms_of_day)) => {
       write_date_time(buf, date, ms_of_day)
       if self.submilliseconds != 0U {
-        let digits_count = self.layout.submillisecond_segment.octets() * 2
-        let submilliseconds = self.submilliseconds
-          .to_string(radix=16)
-          .pad_start(digits_count, '0')
-        let unit = hex_power_of_two(self.layout.submillisecond_segment.bits())
-        buf.write_string(" + 0x\{submilliseconds}/\{unit} ms")
+        let unit = if self.layout.submillisecond_segment is Bits16 {
+          "us"
+        } else {
+          "ps"
+        }
+        buf.write_string(" + \{self.submilliseconds} \{unit}")
       }
       buf.write_string(
         match self.layout.epoch {
@@ -433,6 +446,7 @@ fn CdsTime::describe(self : CdsTime) -> String {
 }
 
 ///|
+/// Shows calendar time when representable, otherwise the encoded parts.
 pub impl Show for CdsTime with fn output(self, logger) {
   logger.write_string(self.describe())
 }

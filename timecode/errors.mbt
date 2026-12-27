@@ -38,6 +38,7 @@ pub suberror TimecodeError {
 }
 
 ///|
+/// Describes a time code field, layout or conversion error.
 pub impl Show for TimecodeError with fn output(self, logger) {
   logger.write_string(message(self))
 }

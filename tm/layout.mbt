@@ -32,6 +32,7 @@ pub(all) enum FieldPresence {
 }
 
 ///|
+/// Describes the managed presence rule for a frame field.
 pub impl Show for FieldPresence with fn output(self, logger) {
   logger.write_string(
     match self {
@@ -71,6 +72,7 @@ pub fn TmPhysicalChannel::new(
 }
 
 ///|
+/// Writes the fixed frame length and whether a frame carries an FECF.
 pub impl Show for TmPhysicalChannel with fn output(self, logger) {
   let fecf = if self.has_fecf { "present" } else { "absent" }
   logger <+ "frames of \{self.frame_length} octets, frame error control \{fecf}"
@@ -87,11 +89,13 @@ pub impl Show for TmPhysicalChannel with fn output(self, logger) {
 /// channel of that master channel.
 #derive(Eq, Debug)
 pub struct TmVcSettings {
+  /// Presence rule for the transfer frame secondary header.
   secondary_header : FieldPresence
   /// Total length of the secondary header in octets when management fixes it,
   /// which the length field of every frame has to confirm; `None` to take the
   /// length from each frame.
   secondary_header_length : Int32?
+  /// Presence rule for the four-octet operational control field.
   ocf : FieldPresence
 }
 
@@ -116,6 +120,7 @@ pub fn TmVcSettings::new(
 }
 
 ///|
+/// Lists the secondary header and operational control field settings.
 pub impl Show for TmVcSettings with fn output(self, logger) {
   let length = match self.secondary_header_length {
     Some(length) => ", \{length} octets"
@@ -297,6 +302,7 @@ pub fn FrameLayout::fecf_range(self : FrameLayout) -> (Int32, Int32)? {
 }
 
 ///|
+/// Reports the total frame size and the lengths and presence of its fields.
 pub impl Show for FrameLayout with fn output(self, logger) {
   logger <+
     "frame of \{self.frame_length()} octets: secondary header \{self.secondary_header_length}, data field \{self.data_field_length}, operational control field \{self.has_ocf}, frame error control \{self.has_fecf}"

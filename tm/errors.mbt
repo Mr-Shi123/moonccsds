@@ -20,6 +20,7 @@ pub(all) enum FlagFault {
 }
 
 ///|
+/// Identifies a flag that disagrees with the layout or packet mode.
 pub impl Show for FlagFault with fn output(self, logger) {
   logger.write_string(
     match self {
@@ -58,6 +59,7 @@ pub(all) enum SecondaryHeaderFault {
 }
 
 ///|
+/// Describes the invalid or unexpected part of a frame secondary header.
 pub impl Show for SecondaryHeaderFault with fn output(self, logger) {
   logger.write_string(
     match self {
@@ -115,6 +117,7 @@ pub suberror TmFrameError {
 }
 
 ///|
+/// Reports the failed frame check, including both CRCs on a mismatch.
 pub impl Show for TmFrameError with fn output(self, logger) {
   logger.write_string(message(self))
 }

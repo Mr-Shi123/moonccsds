@@ -26,12 +26,13 @@ pub(all) struct TmStats {
 /// What the receiver has made of the frames of one master channel.
 #derive(Eq, Debug)
 pub(all) struct MasterChannelStats {
+  /// Spacecraft identifier of this master channel.
   scid : Int32
   /// Frames handed on from this master channel.
   frames : Int64
-  /// The master channel frame count of the first and of the last of them; -1
-  /// before the first frame.
+  /// Master channel frame count of the first accepted frame.
   first_count : Int32
+  /// Master channel frame count of the most recent accepted frame.
   last_count : Int32
   /// The virtual channels that carried a handed-on frame, by identifier.
   virtual_channels : Array[VirtualChannelStats]
@@ -41,12 +42,13 @@ pub(all) struct MasterChannelStats {
 /// What the receiver has made of the frames of one virtual channel.
 #derive(Eq, Debug)
 pub(all) struct VirtualChannelStats {
+  /// Virtual channel identifier within the spacecraft.
   vcid : Int32
   /// Frames handed on from this virtual channel.
   frames : Int64
-  /// The virtual channel frame count of the first and of the last of them; -1
-  /// before the first frame.
+  /// Virtual channel frame count of the first accepted frame.
   first_count : Int32
+  /// Virtual channel frame count of the most recent accepted frame.
   last_count : Int32
   /// The packets extracted from the data fields of these frames, when packets
   /// are extracted from this virtual channel; `None` otherwise.
@@ -54,6 +56,7 @@ pub(all) struct VirtualChannelStats {
 }
 
 ///|
+/// Reports totals for input octets, frame decisions and CRC failures.
 pub impl Show for TmStats with fn output(self, logger) {
   logger <+
     "\{self.frames} frames of \{self.octets} octets: \{self.accepted} handed on, \{self.rejected} refused, \{self.crc_failures} of those with a wrong frame error control field"

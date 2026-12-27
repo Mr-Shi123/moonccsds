@@ -96,6 +96,7 @@ fn TmPipeline::receive(
 }
 
 ///|
+/// Prefixes reception events with the capture offset or end of stream.
 pub impl Show for PipelineEvent with fn output(self, logger) {
   match self {
     Deframing(event~) => logger <+ "\{event}"
@@ -106,4 +107,5 @@ pub impl Show for PipelineEvent with fn output(self, logger) {
 }
 
 ///|
+/// Reports the deframer or receiver event at its position in the capture.
 pub extend PipelineEvent with Show::{to_string}

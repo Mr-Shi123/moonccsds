@@ -11,18 +11,17 @@
 /// its data field the first packet starts, or that no packet does. A frame is
 /// built once its data field is full.
 ///
-/// `finish` builds the frame in progress, filled out with idle packets whose
-/// data is `fill` octets. When less than one idle packet would be left at the
-/// end, the packets that start in that frame are left to the frame after it,
-/// so that the stream ends at a packet boundary as far as that goes. Where it
-/// does not go, because what is left is the end of a packet that runs over
-/// from the frame before, the last idle packet is cut short, as the standard
-/// allows (section 4.2.2.5). `idle_frame` builds an OID frame at any time, also
-/// in the middle of a packet, and leaves the frame in progress alone.
+/// `finish` pads the final frame with idle packets containing the `fill`
+/// octet. When fewer than seven octets remain, it moves a packet to the
+/// next frame if possible. Otherwise the simulation ends partway through
+/// an idle packet. A continuous sender would carry the rest into the next
+/// frame (section 4.2.2.5). `idle_frame` can insert an OID frame even in
+/// the middle of a packet, leaving the frame in progress untouched.
 ///
 /// The frames are for tests and for simulating a sender. Their virtual channel
 /// frame count advances by one per frame; so does the master channel frame
-/// count, unless each call says where that count stands.
+/// count, unless each call supplies its own `master_count`. A per-call
+/// override is taken modulo 256 and leaves the internal master count alone.
 pub struct TmFramer {
   /// The physical channel and the settings of the virtual channels.
   config : TmFrameConfig
@@ -66,7 +65,8 @@ pub struct TmFramer {
 /// be passed. `fill` is the octet the idle packets hold that fill out the last
 /// frame of a stream. The first frame carries the frame counts `frame_count`
 /// and `master_count`. What does not fit together is reported here, and not
-/// when the first frame is built.
+/// when the first frame is built. Even with a custom physical channel, the
+/// data field must fit in 2046 octets so every packet start is representable.
 pub fn TmFramer::new(
   config~ : TmFrameConfig,
   scid~ : Int32,
@@ -113,6 +113,9 @@ pub fn TmFramer::new(
     0
   }
   let layout = config.resolve(header~, secondary_header_length~)
+  // The two highest first header pointers are reserved. A data field of
+  // FHP_OID octets has FHP_OID - 1 as its last possible packet start.
+  check_field("data_field_length", layout.data_field_length, 1, FHP_OID)
   // A frame built here and thrown away, so that what is wrong with these
   // parameters is reported now.
   ignore(
@@ -365,7 +368,7 @@ fn TmFramer::cut(
     scid=self.scid,
     vcid=self.vcid,
     first_header_pointer=fhp,
-    master_channel_frame_count=master_count,
+    master_channel_frame_count=master_count & 0xFF,
     vc_frame_count=self.frame_count,
     ocf_flag=self.ocf.length() > 0,
     secondary_header_flag=self.secondary_header.length() > 0,
@@ -414,6 +417,7 @@ fn idle_packet(length : Int32, fill : Byte) -> Bytes {
 }
 
 ///|
+/// Reports the channel, layout, queued octets and completed frames.
 pub impl Show for TmFramer with fn output(self, logger) {
   logger <+
     "framer for virtual channel \{self.vcid} of spacecraft \{self.scid}: \{self.layout}, \{self.pending_octets()} octets waiting, \{self.built} frames built"

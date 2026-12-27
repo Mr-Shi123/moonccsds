@@ -36,10 +36,16 @@ pub fn CivilDate::new(
   month~ : Int32,
   day~ : Int32,
 ) -> CivilDate raise TimecodeError {
-  check_field("year", year, 1, LAST_YEAR)
-  check_field("month", month, 1, 12)
-  check_field("day", day, 1, month_length(year, month))
-  { year, month, day, }
+  let date : CivilDate = { year, month, day, }
+  date.validate()
+  date
+}
+
+///|
+fn CivilDate::validate(self : CivilDate) -> Unit raise TimecodeError {
+  check_field("year", self.year, 1, LAST_YEAR)
+  check_field("month", self.month, 1, 12)
+  check_field("day", self.day, 1, month_length(self.year, self.month))
 }
 
 ///|
@@ -98,6 +104,7 @@ pub fn CivilDate::to_day_of_year(self : CivilDate) -> Int32 {
 }
 
 ///|
+/// Formats the proleptic Gregorian date with zero-padded fields.
 pub impl Show for CivilDate with fn output(self, logger) {
   logger.write_string(
     "\{digits(self.year.to_int64(), 4)}-\{digits(self.month.to_int64(), 2)}-\{digits(self.day.to_int64(), 2)}",

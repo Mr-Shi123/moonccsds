@@ -25,6 +25,7 @@ pub suberror PacketError {
 }
 
 ///|
+/// Describes the failing packet operation and its field or length limits.
 pub impl Show for PacketError with fn output(self, logger) {
   logger.write_string(message(self))
 }

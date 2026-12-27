@@ -5,7 +5,9 @@
 /// What failed at the expected boundary of a synchronized stream.
 #derive(Eq, Debug)
 pub(all) enum SyncLossReason {
+  /// The attached sync marker is absent at the expected boundary.
   MissingAsm
+  /// The frame at the expected boundary failed the FECF check.
   CrcMismatch
 }
 
@@ -33,6 +35,7 @@ pub(all) enum DeframerEvent {
 }
 
 ///|
+/// Summarizes synchronization changes and frame positions in the stream.
 pub impl Show for DeframerEvent with fn output(self, logger) {
   match self {
     SyncAcquired => logger <+ "sync acquired"
@@ -55,4 +58,5 @@ pub impl Show for DeframerEvent with fn output(self, logger) {
 }
 
 ///|
+/// Describes one event without printing frame contents.
 pub extend DeframerEvent with Show::{to_string}

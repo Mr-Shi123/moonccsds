@@ -218,6 +218,7 @@ fn wrap(count : Int32) -> Int32 {
 }
 
 ///|
+/// Describes the packet count transition and any inferred loss.
 pub impl Show for SequenceEvent with fn output(self, logger) {
   logger.write_string(
     match self {
@@ -273,6 +274,7 @@ pub fn SequenceCounter::set(
 }
 
 ///|
+/// Shows the next packet count without incrementing it.
 pub impl Show for SequenceCounter with fn output(self, logger) {
   logger.write_string("sequence counter at \{self.value}")
 }

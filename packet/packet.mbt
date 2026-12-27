@@ -13,6 +13,8 @@ pub(all) struct PacketOptions {
 }
 
 ///|
+/// Sets the version list for parsing and the maximum total packet length,
+/// including the six-octet primary header. The version list is shared.
 pub fn PacketOptions::new(
   valid_versions~ : Array[Int32] = [0],
   max_packet_length~ : Int32 = MAX_PACKET_LENGTH,
@@ -73,13 +75,14 @@ pub fn PacketRef::user_data(
 }
 
 ///|
-/// True for an idle packet. Idle packets carry no application data and are
-/// discarded on receipt (sections 4.1.3.3.4.4 and 4.3.2.2).
+/// True for an idle packet (133.0-B-2 section 4.1.3.3.4.4).
+/// The TM extractor discards these packets. Parsing alone preserves them.
 pub fn PacketRef::is_idle(self : PacketRef) -> Bool {
   self.header.is_idle()
 }
 
 ///|
+/// Lists the packet length, primary header and idle status.
 pub impl Show for PacketRef with fn output(self, logger) {
   logger <+
     "space packet of \{self.total_length()} octets: \{self.header} idle=\{self.is_idle()}"
@@ -125,8 +128,9 @@ pub fn build_packet(
   options~ : PacketOptions = PacketOptions::new(),
 ) -> Bytes raise PacketError {
   let has_secondary = secondary_header.length() > 0
-  let data_length = secondary_header.length() + user_data.length()
-  guard data_length >= 1 else { raise EmptyDataField }
+  let data_length = secondary_header.length().to_int64() +
+    user_data.length().to_int64()
+  guard data_length >= 1L else { raise EmptyDataField }
   if header.apid == APID_IDLE && (header.secondary_header_flag || has_secondary) {
     raise InvalidIdlePacket
   }
@@ -136,14 +140,21 @@ pub fn build_packet(
       supplied=has_secondary,
     )
   }
-  let total = PACKET_HEADER_LENGTH + data_length
-  guard total <= options.max_packet_length else {
-    raise ExceedsMaxPacketLength(length=total, max=options.max_packet_length)
+  // The wire length stores data octets minus one in 16 bits, even if a
+  // caller configures a larger limit. Widen before adding the header.
+  let requested = PACKET_HEADER_LENGTH.to_int64() + data_length
+  let limit = options.max_packet_length.min(MAX_PACKET_LENGTH)
+  guard requested <= limit.to_int64() else {
+    raise ExceedsMaxPacketLength(
+      length=requested.min(0x7fffffffL).to_int(),
+      max=limit,
+    )
   }
+  let total = requested.to_int()
   let buf = FixedArray::make(total, b'\x00')
   copy_into(buf, PACKET_HEADER_LENGTH, secondary_header)
   copy_into(buf, PACKET_HEADER_LENGTH + secondary_header.length(), user_data)
-  let with_length = { ..header, data_length: data_length - 1, }
+  let with_length = { ..header, data_length: data_length.to_int() - 1, }
   with_length.encode_to(buf)
   Bytes::from_array(buf)
 }

@@ -17,6 +17,7 @@ priv struct Reference {
 /// Only a confirmed run is handed on. The TM receiver decides which frames
 /// are valid on the configured master and virtual channels.
 pub struct Deframer {
+  /// Parameters checked on opening the stream and retained across resets.
   config : DeframerConfig
   priv randomization : Bool
   priv marker_length : Int32

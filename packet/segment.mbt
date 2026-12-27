@@ -118,13 +118,16 @@ pub fn SegmentReassembler::observe(
         self.clear()
         return [ReassemblyAborted(reason)]
       }
-      if state.buffered + data.length() > self.max_buffer {
+      if data.length() > self.max_buffer - state.buffered {
         let reason = BufferLimitReached(limit=self.max_buffer)
         self.clear()
         return [ReassemblyAborted(reason)]
       }
-      state.chunks.push(data.to_owned())
-      state.buffered = state.buffered + data.length()
+      // Empty segments advance the count without consuming buffer space.
+      if data.length() > 0 {
+        state.chunks.push(data.to_owned())
+        state.buffered = state.buffered + data.length()
+      }
       state.expected = wrap(count + 1)
       if flags == Last {
         return [Completed(self.take())]
@@ -175,6 +178,7 @@ fn SegmentReassembler::take(self : SegmentReassembler) -> Bytes {
 }
 
 ///|
+/// Explains what interrupted reassembly on an APID.
 pub impl Show for AbortReason with fn output(self, logger) {
   logger.write_string(
     match self {
@@ -189,6 +193,7 @@ pub impl Show for AbortReason with fn output(self, logger) {
 }
 
 ///|
+/// Reports the completed user data length or why reassembly stopped.
 pub impl Show for ReassemblyEvent with fn output(self, logger) {
   logger.write_string(
     match self {

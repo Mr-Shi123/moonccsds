@@ -37,10 +37,8 @@ pub(all) enum ExtractEvent {
   /// Octets before the first packet that starts in the data field. They are
   /// the end of a packet that is not being received, and were skipped.
   SkippedLeadingBytes(count~ : Int32)
-  /// The first header pointer lies beyond the end of the data field, or at its
-  /// end while no packet in progress could be completed by the data field, so
-  /// no packet can start where it says. The data field was discarded, and a
-  /// packet in progress with it.
+  /// The pointer exceeds its 11-bit range or cannot identify a position in
+  /// the data field. The extractor discards the field and any partial packet.
   InvalidFirstHeaderPointer(fhp~ : Int32, data_length~ : Int32)
   /// A packet header gives a length beyond the maximum packet length, so the
   /// packet was dropped, and with it the rest of the data field, where the next
@@ -74,7 +72,9 @@ pub(all) struct ExtractStats {
 /// The packets extracted so far for one APID.
 #derive(Eq, Debug)
 pub(all) struct ApidCount {
+  /// Application process identifier of the non-idle packets.
   apid : Int32
+  /// Complete packets delivered for this identifier since the last reset.
   packets : Int64
 }
 
@@ -171,22 +171,23 @@ pub fn PacketExtractor::new(
 /// there packets are taken as long as their headers say they fit; what is left
 /// is the beginning of a packet that the next frame continues.
 ///
-/// A pointer beyond the end of the data field cannot be right: the data
-/// field is discarded. A pointer equal to the length of the data field is
-/// taken as saying that no packet starts in it, which is right only when
-/// the data field ends the packet in progress exactly; otherwise it is a
-/// pointer that does not agree.
+/// Values outside 0 to 2047 and ordinary pointers beyond the data field
+/// cause the extractor to discard the field and any partial packet. A
+/// pointer equal to the data field length is valid only when the packet
+/// in progress ends exactly at that boundary.
 pub fn PacketExtractor::push_data_field(
   self : PacketExtractor,
   data : BytesView,
   fhp~ : Int32,
 ) -> Array[ExtractEvent] {
-  guard fhp >= 0 && fhp <= FHP_NO_START else {
-    abort(
-      "PacketExtractor::push_data_field: \{fhp} is not a first header pointer",
-    )
-  }
   let events : Array[ExtractEvent] = []
+  guard fhp >= 0 && fhp <= FHP_NO_START else {
+    events.push(InvalidFirstHeaderPointer(fhp~, data_length=data.length()))
+    if self.partial is Some(partial) {
+      self.give_up(partial, events)
+    }
+    return events
+  }
   if fhp == FHP_OID {
     // Only idle data, which is discarded; a packet in progress waits.
     return events
@@ -313,7 +314,14 @@ fn PacketExtractor::prolong(
   }
   let after = if no_start { -1 } else { fhp }
   let before = partial.octets.length()
-  for i in 0..<continuation {
+  // Read only enough to determine the length. A caller may supply a
+  // continuation much larger than any packet we can hold.
+  let header_part = if partial.total == 0 {
+    (@packet.PACKET_HEADER_LENGTH - before).min(continuation)
+  } else {
+    0
+  }
+  for i in 0..<header_part {
     partial.octets.push(data[i])
   }
   if partial.total == 0 &&
@@ -322,11 +330,11 @@ fn PacketExtractor::prolong(
     // Its header turned out not to be one of a packet that can be taken.
     return (after, 0)
   }
-  let have = partial.octets.length()
-  let complete = partial.total > 0 && have == partial.total
+  let needed = partial.total - before
+  let complete = continuation == needed
   // A header that is not all here yet waits for more, as does a packet that
   // is not complete; both only while no packet is said to start.
-  let waiting = no_start && (partial.total == 0 || have < partial.total)
+  let waiting = no_start && (partial.total == 0 || continuation < needed)
   if !complete && !waiting {
     // No packet can start before the one in progress is complete, and it
     // cannot be complete past where the pointer says the next one starts. The
@@ -334,6 +342,9 @@ fn PacketExtractor::prolong(
     partial.octets.truncate(before)
     self.inconsistent(partial, fhp~, events)
     return (after, 0)
+  }
+  for i in header_part..<continuation {
+    partial.octets.push(data[i])
   }
   if waiting {
     // Nothing starts in this data field, so there is nothing more to take.
@@ -364,13 +375,13 @@ fn PacketExtractor::look_at(
     _ => abort("unreachable: the six octets of the header are in")
   }
   let total = decoded.total_length()
-  if !self.options.valid_versions.contains(decoded.version) {
-    events.push(UnsupportedPacketVersion(version=decoded.version, length=total))
+  if total > self.options.max_packet_length {
+    events.push(PacketTooLong(length=total, max=self.options.max_packet_length))
     self.partial = None
     return false
   }
-  if total > self.options.max_packet_length {
-    events.push(PacketTooLong(length=total, max=self.options.max_packet_length))
+  if !self.options.valid_versions.contains(decoded.version) {
+    events.push(UnsupportedPacketVersion(version=decoded.version, length=total))
     self.partial = None
     return false
   }
@@ -431,6 +442,11 @@ fn PacketExtractor::complete(
         Bytes::from_array(partial.octets)[:],
         options=self.options,
       ) catch {
+        // The caller can change valid_versions between two data fields.
+        UnsupportedVersion(version~) => {
+          events.push(UnsupportedPacketVersion(version~, length=partial.total))
+          return 0
+        }
         _ => abort("unreachable: the packet was checked as it grew")
       }
       self.counted(packet)
@@ -466,6 +482,13 @@ fn PacketExtractor::take_packets(
       _ => abort("unreachable: the six octets of the header are in")
     }
     let total = header.total_length()
+    if total > self.options.max_packet_length {
+      // Even an unsupported version must not bypass the buffer limit.
+      events.push(
+        PacketTooLong(length=total, max=self.options.max_packet_length),
+      )
+      break
+    }
     if !self.options.valid_versions.contains(header.version) {
       events.push(
         UnsupportedPacketVersion(version=header.version, length=total),
@@ -476,13 +499,6 @@ fn PacketExtractor::take_packets(
       }
       position = position + total
       continue
-    }
-    if total > self.options.max_packet_length {
-      // After a length that cannot be right, the next packet cannot be found.
-      events.push(
-        PacketTooLong(length=total, max=self.options.max_packet_length),
-      )
-      break
     }
     if total > remaining {
       self.hold(
@@ -545,6 +561,7 @@ fn PacketExtractor::counted(
 }
 
 ///|
+/// Reports the extraction result, including lengths and APIDs if known.
 pub impl Show for ExtractEvent with fn output(self, logger) {
   logger.write_string(
     match self {
@@ -577,6 +594,7 @@ pub impl Show for ExtractEvent with fn output(self, logger) {
 }
 
 ///|
+/// Lists packet totals and the number delivered for each APID.
 pub impl Show for ExtractStats with fn output(self, logger) {
   let packets = counted(self.packets, "packet")
   let idle = counted(self.idle_packets, "idle packet")
@@ -596,6 +614,7 @@ fn counted(n : Int64, thing : String) -> String {
 }
 
 ///|
+/// Shows the incomplete-packet policy and total delivered packet count.
 pub impl Show for PacketExtractor with fn output(self, logger) {
   let incomplete = if self.deliver_incomplete {
     "delivered"

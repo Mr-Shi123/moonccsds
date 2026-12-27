@@ -235,6 +235,7 @@ fn wrap(count : Int32) -> Int32 {
 }
 
 ///|
+/// Describes a frame count transition, including the size of any gap.
 pub impl Show for FrameCountEvent with fn output(self, logger) {
   logger.write_string(
     match self {
@@ -249,6 +250,7 @@ pub impl Show for FrameCountEvent with fn output(self, logger) {
 }
 
 ///|
+/// Shows the next expected count modulo 256 without updating the tracker.
 pub impl Show for FrameCountTracker with fn output(self, logger) {
   logger <+ "frame count tracker expecting \{wrap(self.state.last + 1)}"
 }

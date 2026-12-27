@@ -20,7 +20,7 @@ pub fn read_u16_be(view : BytesView, offset : Int32) -> UInt16? {
 /// bit 0 is the sign bit of `word` (133.0-B-2 section 1.6.3). The range must
 /// fit in the word; an invalid range is a programming error and aborts.
 pub fn bits16(word : UInt16, bit : Int32, width : Int32) -> Int32 {
-  guard bit >= 0 && width >= 0 && bit + width <= 16 else {
+  guard bit >= 0 && width >= 0 && width <= 16 - bit else {
     abort("bits16: bit range \{bit}+\{width} does not fit in 16 bits")
   }
   (word.to_int() >> (16 - bit - width)) & ((1 << width) - 1)

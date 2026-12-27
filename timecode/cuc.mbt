@@ -34,9 +34,15 @@ pub fn CucLayout::new(
   fractional_octets~ : Int32 = 0,
   epoch~ : TimeEpoch = Ccsds,
 ) -> CucLayout raise TimecodeError {
-  check_field("basic_octets", basic_octets, 1, 7)
-  check_field("fractional_octets", fractional_octets, 0, 10)
-  { basic_octets, fractional_octets, epoch, }
+  let layout : CucLayout = { basic_octets, fractional_octets, epoch, }
+  layout.validate()
+  layout
+}
+
+///|
+fn CucLayout::validate(self : CucLayout) -> Unit raise TimecodeError {
+  check_field("basic_octets", self.basic_octets, 1, 7)
+  check_field("fractional_octets", self.fractional_octets, 0, 10)
 }
 
 ///|
@@ -46,6 +52,7 @@ pub fn CucLayout::length(self : CucLayout) -> Int32 {
 }
 
 ///|
+/// Reports the basic and fractional field lengths and the origin of time.
 pub impl Show for CucLayout with fn output(self, logger) {
   logger.write_string(
     "\{self.basic_octets} octets of basic time, \{self.fractional_octets} octets of fractional time, epoch \{self.epoch}",
@@ -97,6 +104,7 @@ pub fn CucTime::new(
   mission_bits~ : Int32 = 0,
   preamble_octets~ : Int32 = 1,
 ) -> CucTime raise TimecodeError {
+  layout.validate()
   check_field("mission_bits", mission_bits, 0, 3)
   check_field("preamble_octets", preamble_octets, 0, 2)
   guard fractional.length() == layout.fractional_octets else {
@@ -166,7 +174,10 @@ pub fn CucTime::decode(
     fractional_in_first,
     mission_bits,
   ) = match layout {
-    Some(layout) => (layout, 0, 0, 0, 0)
+    Some(layout) => {
+      layout.validate()
+      (layout, 0, 0, 0, 0)
+    }
     None => {
       let first = octet(data, offset, needed=1)
       let id = (first >> 4) & 7
@@ -436,6 +447,7 @@ fn CucTime::describe(self : CucTime) -> String {
 }
 
 ///|
+/// Shows a calendar reading when possible, otherwise the encoded parts.
 pub impl Show for CucTime with fn output(self, logger) {
   logger.write_string(self.describe())
 }

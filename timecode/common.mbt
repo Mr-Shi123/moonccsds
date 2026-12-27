@@ -45,6 +45,7 @@ pub fn TimeEpoch::to_unix_millis(self : TimeEpoch) -> Int64 {
 }
 
 ///|
+/// Identifies the CCSDS origin or the agency offset from the Unix epoch.
 pub impl Show for TimeEpoch with fn output(self, logger) {
   logger.write_string(
     match self {

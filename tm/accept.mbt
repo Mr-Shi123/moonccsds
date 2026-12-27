@@ -239,6 +239,7 @@ fn sorted_vcids(vcids : Array[Int32]) -> Array[Int32] raise TmFrameError {
 }
 
 ///|
+/// Lists the physical channel and all allowed spacecraft and VCIDs.
 pub impl Show for FrameAcceptor with fn output(self, logger) {
   logger <+ "acceptor for \{self.config.channel}"
   for master in self.master_channels {

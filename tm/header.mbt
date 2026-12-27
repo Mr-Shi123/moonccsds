@@ -215,6 +215,7 @@ pub fn TmFrameHeader::encode(self : TmFrameHeader) -> Bytes {
 }
 
 ///|
+/// Lists the header values including both frame counts and the pointer.
 pub impl Show for TmFrameHeader with fn output(self, logger) {
   logger <+
     "tfvn=\{self.version} scid=\{self.scid} vcid=\{self.vcid} ocf=\{self.ocf_flag} mc_count=\{self.master_channel_frame_count} vc_count=\{self.vc_frame_count} secondary_header=\{self.secondary_header_flag} sync=\{self.sync_flag} packet_order=\{self.packet_order_flag} segment_length_id=\{self.segment_length_id} fhp=\{self.first_header_pointer}"

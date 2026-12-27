@@ -19,7 +19,9 @@ pub(all) enum DeframerMode {
 pub(all) struct DeframerConfig {
   /// Transfer frame length in octets, including the FECF and excluding the ASM.
   frame_length : Int32
+  /// Check the final two octets of every frame against the CRC when set.
   has_fecf : Bool
+  /// Search for markers on octet or bit boundaries, or use fixed raw frames.
   mode : DeframerMode
   /// Consecutive complete units required to acquire or regain lock.
   confirm_frames : Int32
@@ -44,14 +46,18 @@ pub fn DeframerConfig::new(
 /// Configuration errors. Errors in the input stream are events instead.
 #derive(Eq, Debug)
 pub suberror DeframerError {
+  /// The physical channel cannot carry frames of the requested length.
   InvalidChannel(reason~ : @tm.TmFrameError)
+  /// At least one complete frame is required to confirm synchronization.
   InvalidConfirmation(count~ : Int32)
+  /// The run needs more input octets than the configured limit.
   BufferTooSmall(needed~ : Int64, limit~ : Int32)
   /// The receiver expects the following parameters.
   ChannelMismatch(frame_length~ : Int32, has_fecf~ : Bool)
 }
 
 ///|
+/// Explains why the channel, confirmation count or buffer is invalid.
 pub impl Show for DeframerError with fn output(self, logger) {
   match self {
     InvalidChannel(reason~) => logger <+ "\{reason}"
@@ -66,4 +72,5 @@ pub impl Show for DeframerError with fn output(self, logger) {
 }
 
 ///|
+/// Returns a diagnostic for the rejected deframer settings.
 pub extend DeframerError with Show::{to_string}
