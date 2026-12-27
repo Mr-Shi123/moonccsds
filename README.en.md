@@ -1,42 +1,65 @@
 # moonccsds
 
-[简体中文](https://github.com/Mr-Shi123/moonccsds/blob/main/README.md) · **English**
+[简体中文](https://github.com/Mr-Shi123/moonccsds/blob/main/README.md) · **English** · [Mooncakes](https://mooncakes.io/docs/Mr-Shi123/moonccsds) · [Changelog](CHANGELOG.md)
 
-CCSDS space packets, TM transfer frames and on-board time codes in pure MoonBit: synchronize a raw byte stream, decode the telemetry frames and extract the space packets they carry. The core is pure computation with no file or network I/O and no third-party dependencies, and builds and tests on the native, wasm, wasm-gc and js backends.
+Find TM transfer frames in a binary capture, recover CCSDS space packets per virtual channel, then read mission-specific time codes and application data. Use the library for offline analysis, simulation or integration tests. The MoonBit core runs on native, wasm, wasm-gc and js.
 
-> **Under development.** Version 0.3.0 adds the `deframer` package. You can synchronize TM frames from a noisy capture, extract space packets per virtual channel and decode mission-specific time fields with `timecode`. The `main` branch includes the [command-line tool](#decode-a-capture-from-the-command-line) and a browser example.
+**Upgrading to 1.0.0**　Optional CDS submillisecond fields now count microseconds or picoseconds. Earlier versions treated both as binary fractions. Check the [migration notes](CHANGELOG.md) before reading data written by earlier releases. Seven-byte CDS is unchanged.
 
-## Feature status
+## Install and run
 
-| Part | Specification | Status |
-| --- | --- | --- |
-| CRC-16/CCSDS (frame error control field, FECF) | CCSDS 132.0-B-3 §4.1.6 | Implemented |
-| Space packets: primary header, packet parsing and building | CCSDS 133.0-B-2 §4.1 | Implemented |
-| Packet sequence count tracking, segment reassembly, routing by APID | CCSDS 133.0-B-2 §4.3 | Implemented |
-| CUC, CDS and CCS time codes: parsing, building, conversion | CCSDS 301.0-B-4 §3.1–§3.4, Annex A | Implemented |
-| TM transfer frames: header, managed parameters, frame parsing and building, OID pseudo-random sequence | CCSDS 132.0-B-3 §4.1, §5.1–§5.3, Annex D | Implemented |
-| TM frame acceptance, frame count tracking, virtual channel demultiplexing, receiver and statistics | CCSDS 132.0-B-3 §4.3, §5 | Implemented |
-| Packet extraction from TM frames, extraction in the receiver, and framing | CCSDS 132.0-B-3 §4.2, §4.3.2 | Implemented |
-| Stream synchronization and deframing, raw frames, bit search, short-sequence derandomization and receiver pipeline | CCSDS 132.0-B-3 §4.1.1.2, 131.0-B-5 §§9–10 | Implemented |
-| CLI and browser example | — | Available on `main` |
-
-## Installation
-
-The module is published on [mooncakes](https://mooncakes.io/):
+These commands use the MoonBit 1.0.0-rc1 toolchain. For an existing project, run just the last command.
 
 ```sh
-moon add Mr-Shi123/moonccsds
+moon new telemetry_demo
+cd telemetry_demo
+moon add Mr-Shi123/moonccsds@1.0.0
 ```
 
-Then import the package you need in the `moon.pkg` of your own package:
+Use the following `cmd/main/moon.pkg`.
 
-```json
+```moonbit
 import {
   "Mr-Shi123/moonccsds/packet",
 }
+
+pkgtype(kind: "executable")
 ```
 
-The root package `Mr-Shi123/moonccsds` also holds two small helpers: `read_u16_be` reads a big-endian 16-bit word, and `bits16` extracts a bit field from a 16-bit word using CCSDS bit numbering (bit 0 is the most significant bit).
+Put the example in `cmd/main/main.mbt`.
+
+```moonbit
+fn main {
+  let header = @packet.PacketPrimaryHeader::new(apid=42, sequence_count=7)
+  let wire = @packet.build_packet(header~, user_data=b"TEMP=21C")
+  let (pkt, size) = @packet.parse_packet(wire[:])
+  println("APID \{pkt.header.apid}, sequence \{pkt.header.sequence_count}, \{size} bytes")
+}
+```
+
+Run `moon run cmd/main`. Expect `APID 42, sequence 7, 14 bytes`. For captures, use the command line below. See the [API examples](#usage) and [three reproducible demos](docs/demo.md).
+
+## Data flow and standards coverage
+
+```text
+Bytes → Deframer → FrameAcceptor → TmReceiver → PacketExtractor per virtual channel
+        ASM / FECF   ID / layout    counts / loss       ↓ complete packets
+                                                     PacketRouter → application data
+                                                       └─ mission time code
+Simulation → build_packet → TmFramer → add ASM → receive path above
+```
+
+`TmPipeline` connects the deframer and receiver. Use fresh state for each independent capture and call `finish()` at the end. With `FrameAcceptor::new`, register allowed channels explicitly. Use `all_channels` to inspect a capture without a channel list.
+
+| Feature | Specification | Status |
+| --- | --- | --- |
+| Headers, packet codecs, sequence tracking, reassembly and APID routing | [133.0-B-2](docs/standards-packet.md) §§4.1–4.3, 5.2 | Packet operations implemented. Full SPP service primitives remain outside scope. |
+| TM frames, CRC-16/FECF, OID, acceptance, counters, extraction and simulated framing | [132.0-B-3](docs/standards-tm.md) §§4.1–4.3, 5 and Annex D | Implemented with configurable mission policies |
+| CUC, CDS and CCS time codes | [301.0-B-4](docs/standards-time.md) §§3.1–3.4 and Annex A | Codecs and conversions implemented. No leap-second table or ASCII codecs. |
+| Byte and bit ASM search, optional short-sequence derandomization | [131.0-B-5](https://ccsds.org/Pubs/131x0b5.pdf) §§9–10 | Implemented, also accepts aligned raw frames |
+| CLI and local file preview | [Command line](#decode-a-capture-from-the-command-line) · [Browser](examples/browser/README.md) | Native CLI and js browser example |
+
+The [clause index](docs/standards.md) lists verified, implemented, missing and inapplicable requirements with evidence. The core uses only `moonbitlang/core` and sibling packages. It performs no file or network I/O. The module also declares `moonbitlang/async` for the native CLI and file examples.
 
 ## Decode a capture from the command line
 
@@ -55,11 +78,32 @@ The [sample capture](examples/data/sample.tm) has five frames across two virtual
 - `frames` prints accepted frames and `packets` prints complete non-idle packets. Filter channels with `--scid` and `--vcid`, and packets with `--apid`. Set `--max-packet-length` to limit total packet size including the primary header. Use `--payload hex` for the data field (default `none`) or `--pretty` for multiline JSON.
 - `packets --time cuc|cds` reads a time code starting with the P-field at the beginning of the packet secondary header and skips the time code in the payload. If the header contains additional fields, set `--secondary-header-length N` to bound decoding and skip the whole header. Packets without secondary headers have a `null` time.
 - In `stats`, both `frames` and `rejected` include candidates that failed CRC. Master channel count gaps determine `lost_frames`. Filters affect only `selected_frames`, `packets` and the channel breakdown. Diagnostics cover the entire input.
+- `sync.skipped_bytes` counts bytes skipped before the first lock and before successful resynchronizations. It excludes trailing noise when no subsequent lock is found.
 - Exit codes are 0 for clean input, 1 for a rejection, stream anomaly, time decoding or I/O error, and 2 for invalid arguments. Diagnostics go to stderr.
 
 Run `moon run examples/decode_capture --target native` to follow the decoder or `moon run examples/generate_sample --target native` to regenerate the capture. Only the native CLI and file examples use `moonbitlang/async` for I/O. Try `moon run examples/packet_stream --target wasm` for in-memory framing and extraction, also available on native, wasm-gc and js. See the [drag-and-drop browser example](examples/browser/README.md) and [differential vector instructions](vectors/README.md).
 
+## Tests and measured throughput
+
+Run `moon test --target all --deny-warn` at the repository root. All 306 tests pass on each backend in debug and release modes. Hand calculations, deterministic randomized tests, independent reference implementations and CLI tests cover bit fields, chunk boundaries, spanning packets and malformed inputs. The [testing guide](docs/testing.md) explains vector regeneration, known differences and CI.
+
+The [deframer benchmark](examples/deframer_bench/main.mbt) measured **122.56 MB/s native and 61.27 MB/s wasm** in release mode on Windows x64, Intel Core i9-11900K, `moonc v1.0.0-rc1+3c0520448`. Each run processed 11,458,560 bytes with ASM and FECF in 64 KiB chunks. Figures are medians of seven runs after one warm-up. One MB is 1,000,000 bytes. Timing covers in-memory synchronization, CRC and frame event production. Disk I/O, packet extraction and JSON are excluded.
+
+## Limits and related projects
+
+- Supply fixed-length TM frames after channel decoding. Physical-layer processing, Reed–Solomon and convolutional decoding are outside scope. The library offers bit search and short-sequence derandomization. The CLI expects byte-aligned input.
+- No TC frames, COP-1, CFDP, AOS, USLP, SDLS or ECSS PUS. VCA_SDU contents and CLCW subfields remain opaque. The mission supplies secondary header layouts, epochs and time scales.
+- An eight-bit frame count cannot uniquely distinguish a long gap from a restart. By default a step of 1–128 modulo 256 is forward progress and any missing frames are estimated from that gap. Adjust `max_gap` to the mission. Without CRC an isolated ASM can be a payload match.
+- A [Mooncakes](https://mooncakes.io/) search on 2026-12-27 for `ccsds`, `space packet`, `telecommand`, `tmtc`, `cfdp` and `ecss` found no other module describing the same CCSDS telemetry receive path. This observation is limited to the public index on that date.
+- [moonsatkit](https://github.com/oilleelssq-wq/MoonSatKit) and [moonbit-orbit](https://github.com/jjyiiuy/moonbit-orbit) cover orbit and mission calculations. [moonsat](https://github.com/yydawx/moonsat) handles navigation messages, ephemerides and positioning. Ground software can use those tools to plan observations and moonccsds to read the resulting downlink.
+
+## License and references
+
+Released under [Apache-2.0](LICENSE). This is an independent implementation based on [CCSDS 133.0-B-2](https://ccsds.org/Pubs/133x0b2e2.pdf), [132.0-B-3](https://ccsds.org/Pubs/132x0b3.pdf) and [301.0-B-4](https://ccsds.org/Pubs/301x0b4e1.pdf), with [131.0-B-5](https://ccsds.org/Pubs/131x0b5.pdf) for synchronization. The project contains no ported protocol stack code or copies of the standards. Python [spacepackets 0.32.0](https://github.com/us-irs/spacepackets-py) (Apache-2.0) is used only for generating test vectors and differential checks. The library runs without Python.
+
 ## Usage
+
+Use the following snippets inside functions or tests. Import the subpackages indicated by each `@` name. The root package also provides `read_u16_be` and `bits16` for byte and bit fields.
 
 ### Space packets
 
@@ -138,21 +182,21 @@ assert_eq(cuc.to_unix_milliseconds(tai_minus_utc_seconds=37), -378678891500L)
 assert_eq(cuc.to_civil_date(tai_minus_utc_seconds=37).to_string(), "1958-01-01")
 ```
 
-CDS is the number of days since the epoch (16 or 24 bits), the milliseconds of the day (32 bits), and an optional submillisecond segment (16 or 32 bits, a binary fraction of one millisecond). It runs on UTC with days of 86400 seconds:
+CDS is the number of days since the epoch (16 or 24 bits), the milliseconds of the day (32 bits), and an optional submillisecond segment (16 bits for 0–999 microseconds or 32 bits for 0–999,999,999 picoseconds). It runs on UTC with days of 86400 seconds:
 
 ```moonbit
 // P-field 0x41 says: epoch 1958-01-01, 16-bit day segment, 16-bit submillisecond segment.
-let (cds, _) = @timecode.CdsTime::decode(b"\x41\x11\x1F\x05\x26\x58\x18\x80\x00"[:])
+let (cds, _) = @timecode.CdsTime::decode(b"\x41\x11\x1F\x05\x26\x58\x18\x01\xF4"[:])
 assert_eq(cds.day, 4383U)
 assert_eq(cds.ms_of_day, 86399000U)
-assert_eq(cds.submilliseconds, 0x8000U)
+assert_eq(cds.submilliseconds, 500U)
 assert_eq(cds.to_unix_milliseconds(), 86399000L)
 assert_eq(cds.to_unix_nanoseconds(), 86399000500000L)
 println(cds)
 ```
 
 ```text
-CDS 1970-01-01T23:59:59.000 + 0x8000/0x10000 ms UTC
+CDS 1970-01-01T23:59:59.000 + 500 us UTC
 ```
 
 In the second of a positive leap second the milliseconds of the day are 86,400,000–86,400,999, beyond the default limit of Annex A. Such a time code is accepted only when the caller relaxes the limit, and it converts to the first second of the next day:
@@ -801,25 +845,6 @@ user data field 102030
 time stamp      CUC 1958-01-01T03:25:45.500 TAI
 ```
 
-## Tests
+---
 
-```sh
-moon test --target all
-```
-
-295 tests pass on all four backends. The deframer tests check all events against sender records for 144 captures and 32 overlapping false markers, both in one piece and in chunks of 1, 2, 3, 7 and 1,000 octets. Additional tests cover 2,000 random inputs, all eight bit alignments and interleaved virtual channels. A stream from the independent framer in `tools/tmref.py` checks packet extraction across frame boundaries and a marker inside a payload.
-
-The code is cross-checked against the Python reference implementation [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0: decoding and encoding of 1,000 space packet headers, parsing and rebuilding of 200 complete packets, and the output of the sequence counter over 100 runs (3,911 counts) all agree; so do the parsing and conversions of 1,000 CDS time codes (seven-octet form), and of 1,000 CDS time codes built by this library, which the reference implementation reads back to the same day and milliseconds of day. The reference implementation subtracts the time of day from the start of the day for dates before 1970, so the differential vectors stay on or after 1970-01-01 and earlier times are covered by hand-computed vectors. It supports neither CUC nor CCS: the conversions of 500 CUC time codes (covering all 77 layouts) are compared with a second, independent calculation in Python integers, and 500 CCS time codes (both calendar variations, all seven resolutions, years 1 to 9999) with the calendar of Python's `datetime`. The parsing of TM transfer frames agrees with the reference implementation's `TmTransferFrame` on 1,000 frames: every field of the primary header, and the position and length of the secondary header, the data field, the OCF and the FECF. Of 200 of those frames with one to three bits flipped at random, both refuse every one, as they do every one of 305 truncated prefixes. In the other direction, the reference implementation reads 300 frames built by this library to the same fields and packs them back to the same octets. It is looser than the standard in a few places: it ignores the transfer frame version number and the reserved bits, accepts a secondary header of another version or with a length field of 0, does not check that there is a data field, and accepts a truncated frame on a channel without an FECF. This library refuses such frames as the standard asks; 20 of them are kept as vectors of the disagreement. There is also a property test: a random payload is cut into 1 to 12 segments, each sent as a real packet and parsed again, and put back together; 1,000 rounds all return the original payload. Random octets either fail to parse or encode back to the same bytes, 20,000 rounds each for CUC, CDS and CCS. 20,000 random octet strings are parsed as TM frames as well: every accessor of a frame that parses gives the octets its layout names, and one bit flipped at random makes the FECF check fail. The order in which the acceptor refuses a frame is checked clause by clause against the standard; the frame count tracker is compared, on 300 random streams of counts, with a second judge written from lists alone; and in 200 streams of frames with losses, the frames the receiver reports lost on each channel add up to the frames that were dropped. These comparisons also brought to light a defect the frame count tracker and the packet sequence tracker shared: after they took the sender for restarted, they forgot every count received before, and a repeated frame that followed was reported as late. Both are fixed, each with a regression test. Packet extraction and framing have 58 hand-worked scenarios (27 for the extractor, 18 for the framer, 13 for extraction in the receiver) and 4 property tests: of 1,000 random streams the `TmFramer` builds, with more than ten thousand packets, the `PacketExtractor` takes back every packet byte for byte; in 700 random streams with frames lost, the packets that come back are exactly those that lie in no lost frame; 20,000 pushes of random data fields and random octets never go wrong. Extraction and framing also have a second implementation, `tools/tmref.py`, written from 132.0-B-3 with the Python standard library only and in another way: the octets of a stream are one array with the positions where packets begin marked, and a frame is a window sliding over it. Of the 200 streams it frames (124 that arrive whole, 76 that lose frames), the extractor and the receiver of this package take back the packets its own extractor takes back, byte for byte; and of 590 streams the framer of this package builds (442 frames lost), its extractor takes back the packets the loss model says. These tests brought to light seven defects of the extractor, all fixed, each with a test: a packet waiting for the frames to come was taken for complete; a frame holding idle data only was not passed over while a packet was in progress; idle packets within a frame were missing from the statistics; packets taken out were parsed with the default packet options, so a valid version number other than 0 would abort; when the first header pointer did not agree with the length of the packet in progress, the octets just added were counted as received; a first header pointer equal to the length of the data field was taken for wrong in every case; and a packet header that arrived in three pieces was taken for inconsistent. `TmFramer::finish` used to leave an idle packet cut short in the middle; it now leaves the whole packets it can to the frame after. The vectors come from the scripts in `tools/` with a fixed random seed, so they regenerate identically.
-
-## Development
-
-Requires MoonBit toolchain `moonc v1.0.0-rc1+3c0520448`; CI pins the same version.
-
-```sh
-moon check --target all --deny-warn
-moon test --target all --deny-warn
-```
-
-## License and specifications
-
-Apache-2.0. This is an independent implementation based on CCSDS Blue Books 133.0-B-2 (Space Packet Protocol), 132.0-B-3 (TM Space Data Link Protocol), 301.0-B-4 (Time Code Formats) and [131.0-B-5 (TM Synchronization and Channel Coding)](https://ccsds.org/Pubs/131x0b5.pdf). Synchronization covers the 32-bit ASM and optional short-sequence derandomization. Channel decoding is outside the scope of this library. The repository contains no text of the standards. The Blue Books can be downloaded free of charge from [the CCSDS web site](https://public.ccsds.org/publications/).
+[Back to installation](#install-and-run) · [Testing and development](docs/testing.md) · [Changelog](CHANGELOG.md)

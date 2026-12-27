@@ -1,0 +1,7 @@
+import {
+  "Mr-Shi123/moonccsds/deframer",
+  "Mr-Shi123/moonccsds/examples/sample",
+  "moonbitlang/core/bench",
+}
+
+pkgtype(kind: "executable")

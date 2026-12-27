@@ -1,42 +1,65 @@
 # moonccsds
 
-**简体中文** · [English](https://github.com/Mr-Shi123/moonccsds/blob/main/README.en.md)
+**简体中文** · [English](https://github.com/Mr-Shi123/moonccsds/blob/main/README.en.md) · [Mooncakes](https://mooncakes.io/docs/Mr-Shi123/moonccsds) · [版本记录](CHANGELOG.md)
 
-CCSDS 空间包、TM 遥测传输帧和星载时间码的纯 MoonBit 实现：从原始字节流中同步并解出遥测帧、提取空间包。核心代码只做纯计算，不含文件和网络 I/O，不依赖第三方库，native、wasm、wasm-gc、js 四个后端都能构建和测试。
+从地面站采集的二进制字节流中找出 TM 遥测传输帧，按虚拟信道还原 CCSDS 空间包，再按任务约定读取时间码和应用数据。可用于离线分析、仿真回放和集成测试。核心库用 MoonBit 实现，支持 native、wasm、wasm-gc 和 js。
 
-> **开发中。** 0.3.0 新增 `deframer` 包。现在可以从带噪声的采集流中同步 TM 帧，按虚拟信道提取空间包，再用 `timecode` 解码任务指定的时间字段。`main` 分支已提供[命令行工具](#命令行解码)和浏览器示例。
+**1.0.0 迁移提示**　带可选子毫秒段的 CDS 现在按微秒或皮秒计数。旧版按二进制小数解释这两段。若曾用旧版写入此类时间码，请先核对数据来源和[换算说明](CHANGELOG.md)。七字节 CDS 不受影响。
 
-## 功能状态
+## 安装与快速上手
 
-| 部分 | 规范依据 | 状态 |
-| --- | --- | --- |
-| CRC-16/CCSDS（帧差错控制域 FECF） | CCSDS 132.0-B-3 §4.1.6 | 已实现 |
-| 空间包：主头、整包解析与构造 | CCSDS 133.0-B-2 §4.1 | 已实现 |
-| 包序列计数跟踪、分段重组、按 APID 分发 | CCSDS 133.0-B-2 §4.3 | 已实现 |
-| CUC、CDS、CCS 时间码：解析、构造、换算 | CCSDS 301.0-B-4 §3.1–§3.4、附录 A | 已实现 |
-| TM 传输帧：帧头、管理参数、帧解析与构造、OID 伪随机序列 | CCSDS 132.0-B-3 §4.1、§5.1–§5.3、附录 D | 已实现 |
-| TM 帧验收、帧计数跟踪、虚拟信道解复用、接收器与统计 | CCSDS 132.0-B-3 §4.3、§5 | 已实现 |
-| TM 帧内拆包、接收器拆包与组帧 | CCSDS 132.0-B-3 §4.2、§4.3.2 | 已实现 |
-| 字节流同步与解帧、裸帧、按位搜索 ASM、短序列去随机化、接收流水线 | CCSDS 132.0-B-3 §4.1.1.2、131.0-B-5 §9–§10 | 已实现 |
-| 命令行工具和浏览器示例 | — | 已在 `main` 实现 |
-
-## 安装
-
-模块发布在 [mooncakes](https://mooncakes.io/)：
+以下命令使用 MoonBit 1.0.0-rc1 工具链。在已有项目中只需执行最后一条命令。
 
 ```sh
-moon add Mr-Shi123/moonccsds
+moon new telemetry_demo
+cd telemetry_demo
+moon add Mr-Shi123/moonccsds@1.0.0
 ```
 
-然后在需要它的包的 `moon.pkg` 里导入子包：
+将 `cmd/main/moon.pkg` 设为
 
-```json
+```moonbit
 import {
   "Mr-Shi123/moonccsds/packet",
 }
+
+pkgtype(kind: "executable")
 ```
 
-根包 `Mr-Shi123/moonccsds` 另有两个小工具：`read_u16_be` 读取大端 16 位字，`bits16` 按 CCSDS 的位编号（bit 0 是最高位）从 16 位字中取位域。
+将 `cmd/main/main.mbt` 设为
+
+```moonbit
+fn main {
+  let header = @packet.PacketPrimaryHeader::new(apid=42, sequence_count=7)
+  let wire = @packet.build_packet(header~, user_data=b"TEMP=21C")
+  let (pkt, size) = @packet.parse_packet(wire[:])
+  println("APID \{pkt.header.apid}, sequence \{pkt.header.sequence_count}, \{size} bytes")
+}
+```
+
+执行 `moon run cmd/main`，预期输出 `APID 42, sequence 7, 14 bytes`。需要读取文件时，参见下文的命令行示例。更多用法见 [API 示例](#用法) 和[三个可复现演示](docs/demo.md)。
+
+## 数据流与标准覆盖
+
+```text
+采集字节 → Deframer → FrameAcceptor → TmReceiver → 各虚拟信道的 PacketExtractor
+            ASM / FECF    信道与布局      计数与丢帧       ↓ 完整空间包
+                                                     PacketRouter → 应用数据
+                                                       └─ 按任务约定读取时间码
+仿真输入 → build_packet → TmFramer → 加入 ASM → 上述接收链
+```
+
+`TmPipeline` 连接解帧器与接收器。每条独立采集使用独立状态，流末调用 `finish()`。需要限制信道时用 `FrameAcceptor::new` 显式登记，未知信道默认拒收。分析未知来源的采集可用 `all_channels`。
+
+| 功能 | 规范与条款 | 状态 |
+| --- | --- | --- |
+| 主头、整包编解码、序列计数、分段重组与 APID 分发 | [133.0-B-2](docs/standards-packet.md) §4.1–4.3、§5.2 | 已实现包处理，未实现完整 SPP 服务原语 |
+| TM 帧、CRC-16/FECF、OID、帧验收、计数、拆包与模拟组帧 | [132.0-B-3](docs/standards-tm.md) §4.1–4.3、§5、附录 D | 已实现所列功能，部分管理策略由调用者配置 |
+| CUC、CDS、CCS 时间码 | [301.0-B-4](docs/standards-time.md) §3.1–3.4、附录 A | 已实现编解码与换算，无自动闰秒表、ASCII 码 |
+| 按字节或按位搜索 ASM、可选短序列去随机化 | [131.0-B-5](https://ccsds.org/Pubs/131x0b5.pdf) §9–10 | 已实现这些选项，支持无 ASM 的定长帧 |
+| CLI 和本地文件预览 | [命令行](#命令行解码) · [浏览器](examples/browser/README.md) | native 命令行、js 浏览器示例 |
+
+[逐条对照表](docs/standards.md)列出已校验、已实现、未实现和不适用的要求及证据。核心各包只用 `moonbitlang/core` 和本模块的子包，不读写文件或网络。`moonbitlang/async` 是模块声明的依赖，供 native 命令行与文件示例使用。
 
 ## 命令行解码
 
@@ -55,11 +78,32 @@ moon run cmd/moonccsds --target native -- packets examples/data/sample.tm --fram
 - `frames` 输出验收通过的帧，`packets` 输出完整的非空闲包。用 `--scid`、`--vcid` 筛选信道，用 `--apid` 筛选包。`--max-packet-length` 限制含主头的整包长度。`--payload hex` 显示数据域，默认 `none`。`--pretty` 将每个 JSON 值展开为多行。
 - `packets --time cuc|cds` 从包二级头开头的 P 字段解析时间，输出载荷时跳过时间码。若二级头还有其他字段，传 `--secondary-header-length N` 指定整个二级头长度并跳过它。无二级头时 `time` 为 `null`。
 - `stats` 的 `frames` 和 `rejected` 均计入 CRC 失败的候选帧。`lost_frames` 按主信道计数缺口统计。筛选只影响 `selected_frames`、`packets` 和各信道明细，全流诊断始终保留。
+- `sync.skipped_bytes` 只累计首次同步前及两次成功同步之间跳过的字节。到文件末尾仍未重新锁定的尾部噪声不计入该值。
 - 正常退出码为 0。拒帧、流异常、时间解码或 I/O 失败时返回 1，参数错误返回 2。诊断写到标准错误。
 
 用 `moon run examples/decode_capture --target native` 查看帧和包的解析过程。用 `moon run examples/generate_sample --target native` 重新生成样例。只有 native 工具和文件示例使用 `moonbitlang/async` 读写数据。`moon run examples/packet_stream --target wasm` 在内存中组帧并拆包，也支持 native、wasm-gc 和 js。另有[浏览器拖放示例](examples/browser/README.md)和[差分向量生成及校验说明](vectors/README.md)。
 
+## 测试与实测吞吐
+
+在仓库根目录执行 `moon test --target all --deny-warn`。四个后端在调试和发布模式下各通过 306 项测试。手算边界、固定种子随机输入、独立参考实现和命令行测试分别覆盖位域、切块、跨帧包与坏输入。[测试说明](docs/testing.md)包括向量重建、已知差异和 CI 复跑方法。
+
+在 Windows x64、Intel Core i9-11900K、`moonc v1.0.0-rc1+3c0520448` 上，用 [deframer_bench](examples/deframer_bench/main.mbt) 测量内存解帧。每轮 11,458,560 字节，含 ASM 和 FECF，64 KiB 分块，预热 1 轮后取 7 轮中位数。**native 122.56 MB/s，wasm 61.27 MB/s**。均为发布模式，1 MB = 1,000,000 字节。计时包括搜索、CRC 和产出帧事件，不计磁盘、拆包或 JSON。
+
+## 限制与相邻项目
+
+- 输入应是已完成信道译码的定长 TM 帧流。库不处理物理层、RS 或卷积译码。按位同步和短序列去随机化由库 API 开启，CLI 使用字节对齐的输入。
+- 无遥控传输帧、COP-1、CFDP、AOS、USLP、SDLS 或 ECSS PUS。可提取 VCA_SDU 和 OCF 原始字段，未解释 VCA_SDU 内容或 CLCW 子字段。任务方负责二级头格式、历元和时间尺度。
+- 8 位帧计数不足以唯一判断长时间中断和发送端重置。默认把模 256 前进 1–128 步视作前进，缺口计入估计丢帧。可按任务调整 `max_gap`。没有 CRC 时，单个 ASM 命中也可能来自载荷。
+- 2026-12-27 在 [Mooncakes](https://mooncakes.io/) 用 `moon search` 检索 `ccsds`、`space packet`、`telecommand`、`tmtc`、`cfdp`、`ecss`，核对模块说明后未发现另一套提供上述 CCSDS 遥测接收链的库。此结论限于当日公开索引。
+- [moonsatkit](https://github.com/oilleelssq-wq/MoonSatKit) 和 [moonbit-orbit](https://github.com/jjyiiuy/moonbit-orbit) 可用于轨道与任务计算，[moonsat](https://github.com/yydawx/moonsat) 处理导航电文、星历和定位。地面站可以先用这些工具计算轨道或过境条件，再用本库分析采集到的下行数据。
+
+## 许可证与参考来源
+
+按 [Apache-2.0](LICENSE) 发布。依据 [CCSDS 133.0-B-2](https://ccsds.org/Pubs/133x0b2e2.pdf)、[132.0-B-3](https://ccsds.org/Pubs/132x0b3.pdf) 和 [301.0-B-4](https://ccsds.org/Pubs/301x0b4e1.pdf) 独立实现，同步部分另参考 [131.0-B-5](https://ccsds.org/Pubs/131x0b5.pdf)。未移植其他协议栈的代码，仓库不附标准原文。Python [spacepackets 0.32.0](https://github.com/us-irs/spacepackets-py)（Apache-2.0）仅用于生成向量和差分对照，运行库无需 Python。
+
 ## 用法
+
+下面的片段可在函数或测试内使用。按示例里的 `@` 名称导入相应子包。根包另提供 `read_u16_be` 和 `bits16` 两个字节与位域工具。
 
 ### 空间包
 
@@ -137,21 +181,21 @@ assert_eq(cuc.to_unix_milliseconds(tai_minus_utc_seconds=37), -378678891500L)
 assert_eq(cuc.to_civil_date(tai_minus_utc_seconds=37).to_string(), "1958-01-01")
 ```
 
-CDS 是从历元起的天数（16 或 24 位）、当日毫秒（32 位），以及可选的子毫秒段（16 或 32 位，表示一毫秒的二进制小数）。它以 UTC 为基准，每天按 86400 秒算：
+CDS 是从历元起的天数（16 或 24 位）、当日毫秒（32 位），以及可选的子毫秒段（16 位表示 0–999 微秒，32 位表示 0–999,999,999 皮秒）。它以 UTC 为基准，每天按 86400 秒算：
 
 ```moonbit
 // P 域 0x41 说明：历元是 1958-01-01，日段 16 位，子毫秒段 16 位。
-let (cds, _) = @timecode.CdsTime::decode(b"\x41\x11\x1F\x05\x26\x58\x18\x80\x00"[:])
+let (cds, _) = @timecode.CdsTime::decode(b"\x41\x11\x1F\x05\x26\x58\x18\x01\xF4"[:])
 assert_eq(cds.day, 4383U)
 assert_eq(cds.ms_of_day, 86399000U)
-assert_eq(cds.submilliseconds, 0x8000U)
+assert_eq(cds.submilliseconds, 500U)
 assert_eq(cds.to_unix_milliseconds(), 86399000L)
 assert_eq(cds.to_unix_nanoseconds(), 86399000500000L)
 println(cds)
 ```
 
 ```text
-CDS 1970-01-01T23:59:59.000 + 0x8000/0x10000 ms UTC
+CDS 1970-01-01T23:59:59.000 + 500 us UTC
 ```
 
 正闰秒那一秒的当日毫秒是 86,400,000–86,400,999，超出附录 A 的默认上限。知道当天有闰秒时放宽上限才会接受它；换算成 Unix 时间后，它落在下一天的第一秒：
@@ -795,25 +839,6 @@ user data field 102030
 time stamp      CUC 1958-01-01T03:25:45.500 TAI
 ```
 
-## 测试
+---
 
-```sh
-moon test --target all
-```
-
-295 个测试在四个后端上都通过。解帧测试把 144 条采集流和 32 个重叠假同步场景分别整段及按 1、2、3、7、1000 字节输入，对照发送端记录逐项核对事件。另有 2,000 条随机输入、全部八种位对齐和跨虚拟信道的拆包测试。流水线使用 `tools/tmref.py` 独立组出的帧核对跨帧包和含 ASM 的载荷。
-
-与 Python 参考实现 [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0 做了差分对照：1,000 组空间包头的解码和编码、200 个完整包的解析和重建都逐字节一致，序列计数器的 100 段输出（3,911 个取值）也一致；1,000 个 CDS 时间码（7 字节形式）的解析和换算一致，反过来由本库构造的 1,000 个 CDS 时间码，参考实现也都解出相同的日和当日毫秒。参考实现把 1970 年之前的当日时间从当天零点里减掉，所以差分向量只取 1970 年之后的日期，更早的时间用手算向量测试。参考实现不支持 CUC 和 CCS：500 个 CUC 时间码（覆盖全部 77 种布局）的换算结果用 Python 整数运算独立计算，500 个 CCS 时间码（两种历法变体、7 种分辨率，年份从 1 到 9999）用 Python 标准库的日历 `datetime` 独立换算，都做了对照。TM 传输帧与参考实现的 `TmTransferFrame` 对照 1,000 帧，主头的每个字段，以及二级头、数据域、OCF、FECF 的位置和长度都一致；其中 200 帧随机翻转了 1 到 3 位，两边都拒绝，305 个截断前缀两边也都拒绝。反过来由本库构造的 300 帧，参考实现解出相同的字段，并重新打包成同样的字节。参考实现在几处比标准宽松：不看传输帧版本号和保留位，接受版本不是 `00` 或长度字段为 0 的二级头，不检查数据域是否为空，截断的帧在没有 FECF 的信道上照样接受。本库按标准拒绝这些帧，这样的 20 帧作为分歧向量入库。另有性质测试：随机载荷随机切成 1 到 12 段，逐段组成真实的包再解析、重组，1,000 轮全部与原数据一致；随机字节串解析时要么报错、要么能原样再编码，CUC、CDS 和 CCS 各 20,000 轮；TM 传输帧用 20,000 组随机字节解析，解出的帧各个访问器给出的都是布局所指的字节，再随机翻转一位后 FECF 校验失败。验收器的判定顺序逐条对照标准的条款；帧计数跟踪器用 300 段随机计数流与一个只凭列表独立写出的判定逐个核对；200 段带丢帧的帧流里，接收器各信道报告的丢失数与实际丢弃数相符。这些对照还查出帧计数跟踪器和包序列跟踪器的一个共同缺陷：判定对端重置之后，它们会把之前收到的计数全部忘掉，紧跟其后的重复帧被报成乱序。两处都已修正，并各有一个回归测试。TM 帧内拆包与组帧有 58 个手算场景（拆包器 27 个、组帧器 18 个、接收器拆包 13 个），性质测试 4 个：`TmFramer` 组出的 1,000 条随机流共一万多个包，`PacketExtractor` 逐字节取回；700 条随机丢帧的流里，取回的恰好是不落在丢失帧里的那些包，一个不多一个不少；20,000 次随机数据域和随机字节的推入没有一次异常。拆包和组帧另有一个第二实现 `tools/tmref.py`：只用 Python 标准库，按 132.0-B-3 独立写成，做法与本库不同，把一条流的八位组看成数组、记下包从哪里开始，帧是这个数组上滑动的窗口。它组出的 200 条流（124 条完整到达，76 条丢了帧），本库的拆包器和接收器取回的包与它的拆包器取回的逐字节一致；反过来，本库组帧器组出的 590 条流（丢了 442 帧），它的拆包器取回的包也与丢帧模型一致。这些测试查出拆包器的七处缺陷，都已修正并各有测试：等待后续帧的半成品被当成完整的包；有包正在接收时，没有跳过只装空闲数据的帧；帧内的空闲包没有计入统计；取出的包没有按调用方给的包选项解析，合法的非零包版本号会中止程序；首头指针与包长不符时，这一帧刚追加的八位组也算进了已收到的长度；首头指针正好等于数据域长度这种写法被一概当成错误；包头的六个八位组分成三个数据域到达时被误判为不一致。`TmFramer::finish` 起初会留下一个被截短的空闲包，现在先把能挪的整包挪到下一帧。向量由 `tools/` 下的脚本生成，随机种子固定，所以每次生成结果相同。
-
-## 开发
-
-需要 MoonBit 工具链 `moonc v1.0.0-rc1+3c0520448`。CI 使用同一版本号。
-
-```sh
-moon check --target all --deny-warn
-moon test --target all --deny-warn
-```
-
-## 许可证与规范依据
-
-Apache-2.0。依据 CCSDS 蓝皮书 133.0-B-2《Space Packet Protocol》、132.0-B-3《TM Space Data Link Protocol》、301.0-B-4《Time Code Formats》和 [131.0-B-5《TM Synchronization and Channel Coding》](https://ccsds.org/Pubs/131x0b5.pdf) 独立实现。同步部分只处理 32 位 ASM 和可选的短序列去随机化，不含信道译码。仓库不包含标准文本。蓝皮书可在 [CCSDS 官网](https://public.ccsds.org/publications/)免费下载。
+[回到快速上手](#安装与快速上手) · [测试与开发](docs/testing.md) · [版本记录](CHANGELOG.md)
