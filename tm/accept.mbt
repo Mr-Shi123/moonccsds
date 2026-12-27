@@ -42,6 +42,20 @@ pub fn FrameAcceptor::new(config~ : TmFrameConfig) -> FrameAcceptor {
 }
 
 ///|
+/// For captures without a channel roster, accept all spacecraft and virtual
+/// channel identifiers. Version, layout, flags and FECF checks still apply.
+/// Use `new` with `with_master_channel` for an explicit allowlist.
+pub fn FrameAcceptor::all_channels(config~ : TmFrameConfig) -> FrameAcceptor {
+  let vcids = Array::makei(MAX_VCID + 1, i => i)
+  let master_channels = Array::makei(MAX_SCID + 1, scid => MasterChannel::{
+    scid,
+    vcids,
+    config,
+  })
+  { config, master_channels, }
+}
+
+///|
 /// The same acceptor with the master channel of spacecraft `scid`, which uses
 /// the virtual channels `vcids` and no others. A master channel of that
 /// spacecraft that is already there is replaced.
@@ -169,6 +183,10 @@ fn FrameAcceptor::master_channel_of(
   self : FrameAcceptor,
   scid : Int32,
 ) -> MasterChannel raise TmFrameError {
+  // An open capture stores each master at the index of its identifier.
+  if self.master_channels.get(scid) is Some(master) && master.scid == scid {
+    return master
+  }
   for master in self.master_channels {
     if master.scid == scid {
       return master

@@ -1,0 +1,9 @@
+import {
+  "Mr-Shi123/moonccsds/deframer",
+  "Mr-Shi123/moonccsds/packet",
+  "Mr-Shi123/moonccsds/tm",
+  "moonbitlang/core/buffer",
+  "moonbitlang/core/encoding/utf8",
+}
+
+pkgtype(kind: "executable")

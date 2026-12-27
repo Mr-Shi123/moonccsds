@@ -29,6 +29,22 @@ jobs:
           moon build --target all --deny-warn
           moon test --target all --deny-warn
           moon test --target all --deny-warn --release
+      - name: Check the native CLI, captures and browser decoder
+        run: |
+          python3 -I tools/check_cli.py
+          moon run examples/decode_capture --target native --deny-warn
+          moon run examples/generate_sample --target native --deny-warn
+          git diff --exit-code -- examples/data/sample.tm
+          for target in native wasm wasm-gc js; do
+            moon run examples/packet_stream --target "$target" --deny-warn
+          done
+          node examples/browser/check.mjs
+      - name: Verify the reference vectors and their MoonBit representation
+        run: |
+          python3 -m venv "$RUNNER_TEMP/vectors"
+          "$RUNNER_TEMP/vectors/bin/python" -m pip install -r tools/requirements.txt
+          "$RUNNER_TEMP/vectors/bin/python" -I tools/gen_vectors.py --check
+          python3 -I tools/embed_vectors.py --check
 
   windows:
     runs-on: windows-2022
@@ -56,3 +72,5 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           moon test --target all --deny-warn
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check CLI JSONL, binary stdin and exit codes
+        run: python -I tools/check_cli.py

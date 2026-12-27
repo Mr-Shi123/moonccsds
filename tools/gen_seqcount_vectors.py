@@ -21,8 +21,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-from spacepackets.seqcount import CcsdsFileSeqCountProvider
-
 RUNS = 100
 SEED = 20261219
 MODULUS = 16384
@@ -30,9 +28,12 @@ MODULUS = 16384
 MAX_STEPS = 80
 
 
-def run_lines(rng):
+def vectors():
     """Random starting counts; every other run starts close to the wrap."""
-    lines = []
+    from spacepackets.seqcount import CcsdsFileSeqCountProvider
+
+    rng = random.Random(SEED)
+    runs = []
     with tempfile.TemporaryDirectory() as directory:
         file_name = Path(directory) / "seqcnt.txt"
         for _ in range(RUNS):
@@ -46,21 +47,26 @@ def run_lines(rng):
                 counter.get_and_increment() for _ in range(rng.randint(1, MAX_STEPS))
             ]
             assert values[0] == start
-            lines.append(
-                "  ({}, [{}]),".format(start, ", ".join(str(value) for value in values))
-            )
-    return lines
+            runs.append([start, values])
+    return {"runs": runs}
+
+
+def render(data):
+    runs = data["runs"]
+    return TEMPLATE.format(
+        run_lines="\n".join(
+            "  ({:d}, [{}]),".format(start, ", ".join(f"{n:d}" for n in values))
+            for start, values in runs
+        ),
+        runs=len(runs),
+        seed=SEED,
+    )
 
 
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
-    rng = random.Random(SEED)
-    text = TEMPLATE.format(
-        run_lines="\n".join(run_lines(rng)),
-        runs=RUNS,
-        seed=SEED,
-    )
+    text = render(vectors())
     with open(sys.argv[1], "w", encoding="utf-8", newline="\n") as out:
         out.write(text)
 

@@ -25,6 +25,7 @@ line and the frames, one per line; and, when frames went missing, a ``lost``
 line with their numbers.
 """
 
+import io
 import random
 import sys
 
@@ -281,9 +282,9 @@ def extract(frames, frame_length, secondary=b"", ocf=b"", has_fecf=True, lost=()
     return out
 
 
-def literal(data):
+def literal(wire):
     """A MoonBit bytes literal."""
-    return 'b"' + "".join(f"\\x{byte:02X}" for byte in data) + '"'
+    return 'b"' + "".join(f"\\x{b:02X}" for b in bytes.fromhex(wire)) + '"'
 
 
 def random_packet(rng, longest):
@@ -353,10 +354,10 @@ CLEAN_VECTORS = 120
 LOST_VECTORS = 80
 
 
-def generate(path):
-    """Write the MoonBit file of vectors."""
+def vectors():
+    """The original frames, missing frame indices and recovered packets."""
     rng = random.Random(SEED)
-    vectors = []
+    streams = []
     for index in range(CLEAN_VECTORS + LOST_VECTORS):
         vcid = index % 8
         frame_length, secondary, ocf, has_fecf, packets = random_packets(rng, 8, SHORT_FRAMES)
@@ -366,8 +367,18 @@ def generate(path):
         lost = lost_frames(rng, frames) if index >= CLEAN_VECTORS else []
         kept = extract(frames, frame_length, secondary, ocf, has_fecf, lost=lost)
         assert follows(kept, wanted), f"vector {index}: a packet came out that was not sent"
-        vectors.append((vcid, frame_length, has_fecf, secondary, ocf, frames, lost, kept))
-    with open(path, "w", encoding="utf-8", newline="\n") as out:
+        streams.append([
+            vcid, frame_length, has_fecf, secondary.hex(), ocf.hex(),
+            [frame.hex() for frame in frames], lost, [packet.hex() for packet in kept],
+        ])
+    return {"streams": streams}
+
+
+def render(data):
+    # The loss model always leaves at least one frame in a stream.
+    with_loss = sum(bool(row[6]) for row in data["streams"])
+    complete = len(data["streams"]) - with_loss
+    with io.StringIO() as out:
         out.write(
             "// Copyright 2026 Mr-Shi123\n"
             "// SPDX-License-Identifier: Apache-2.0\n"
@@ -403,26 +414,34 @@ def generate(path):
             "}\n"
             "\n"
             "///|\n"
-            f"/// {CLEAN_VECTORS} streams that arrive whole and {LOST_VECTORS} that\n"
+            f"/// {complete} streams that arrive whole and {with_loss} that\n"
             "/// lose frames on the way, framed in every way the standard allows,\n"
             "/// on a frame length of at most 64 octets.\n"
             "let tm_extract_vectors : Array[TmExtractVector] = [\n"
         )
-        for vcid, frame_length, has_fecf, secondary, ocf, frames, lost, kept in vectors:
+        for vcid, frame_length, has_fecf, secondary, ocf, frames, lost, kept in data["streams"]:
             out.write(
                 "  {\n"
-                f"    vcid: {vcid},\n"
-                f"    frame_length: {frame_length},\n"
-                f"    has_fecf: {str(has_fecf).lower()},\n"
+                f"    vcid: {vcid:d},\n"
+                f"    frame_length: {frame_length:d},\n"
+                f"    has_fecf: {str(bool(has_fecf)).lower()},\n"
                 f"    secondary_header: {literal(secondary)},\n"
                 f"    ocf: {literal(ocf)},\n"
                 "    frames: [\n" + "".join(f"      {literal(frame)},\n" for frame in frames) + "    ],\n"
-                "    lost: [" + ", ".join(str(n) for n in lost) + "],\n"
+                "    lost: [" + ", ".join(f"{n:d}" for n in lost) + "],\n"
                 "    packets: [\n" + "".join(f"      {literal(packet)},\n" for packet in kept) + "    ],\n"
                 "  },\n"
             )
         out.write("]\n")
-    print(f"wrote {len(vectors)} vectors to {path}")
+        return out.getvalue()
+
+
+def generate(path):
+    """Write the MoonBit file of vectors."""
+    data = vectors()
+    with open(path, "w", encoding="utf-8", newline="\n") as out:
+        out.write(render(data))
+    print(f"wrote {len(data['streams'])} vectors to {path}")
 
 
 def selftest():

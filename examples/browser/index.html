@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TM 遥测解码器 · moonccsds</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap top">
+      <svg class="logo" viewBox="0 0 36 36" width="36" height="36" aria-hidden="true">
+        <circle cx="18" cy="18" r="10" fill="currentColor" stroke="none"/>
+        <ellipse cx="18" cy="18" rx="18.5" ry="6" transform="rotate(-36 18 18)" stroke-width="2"/>
+        <circle cx="28" cy="5" r="2.6" fill="currentColor" stroke="none"/>
+      </svg>
+      <strong>moonccsds</strong>
+      <span class="privacy">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>
+        仅在本机解码
+      </span>
+    </div>
+  </header>
+  <main class="wrap">
+    <h1>TM 遥测解码器</h1>
+    <div class="setup">
+      <section id="drop" aria-labelledby="name">
+        <svg class="upload" viewBox="0 0 32 32" width="36" height="36" aria-hidden="true">
+          <path d="M4 20v5q0 3 3 3h18q3 0 3-3v-5M16 20V4m-7 7 7-7 7 7"/>
+        </svg>
+        <h2 id="name">拖入 .tm 或 .bin 文件</h2>
+        <div class="actions">
+          <input id="file" type="file" accept=".tm,.bin,application/octet-stream" hidden>
+          <button type="button" id="choose">选择文件</button>
+          <button type="button" id="sample">载入样例</button>
+          <button type="button" id="clear" hidden>清除</button>
+        </div>
+      </section>
+      <section class="settings" aria-label="解码参数">
+        <label for="length">帧长（字节）</label>
+        <input type="number" id="length" min="9" max="2048" required value="1115" aria-describedby="hint">
+        <small id="hint">不计同步标记，包含帧尾校验字段（若有）</small>
+        <label><input type="checkbox" id="asm" checked>含同步标记 ASM</label>
+        <label><input type="checkbox" id="fecf" checked>含帧尾校验字段 FECF</label>
+      </section>
+    </div>
+
+    <p id="error" role="alert" hidden></p>
+    <dl id="metrics">
+      <div><dt>接收帧</dt><dd id="frames">—</dd></div>
+      <div><dt>空间包</dt><dd id="packets">—</dd></div>
+      <div><dt>虚拟信道</dt><dd id="channels">—</dd></div>
+      <div><dt>CRC 失败</dt><dd id="crc">—</dd></div>
+    </dl>
+    <details id="warnings" hidden>
+      <summary></summary>
+      <ul></ul>
+    </details>
+    <section class="results" aria-label="解码结果">
+      <div class="bar">
+        <button type="button" aria-pressed="true" id="frameView">传输帧</button>
+        <button type="button" aria-pressed="false" id="packetView">空间包</button>
+        <span id="status" role="status"></span>
+      </div>
+      <div id="empty">
+        <svg viewBox="0 0 60 24" width="60" height="24" aria-hidden="true">
+          <path d="M1 12h12l4-6 6 13 6-17 5 20 6-14 4 4h15"/>
+        </svg>
+        <p id="message">载入文件后，在此查看解码结果。</p>
+      </div>
+      <div id="grid" role="region" aria-label="可滚动数据表" tabindex="0" hidden>
+        <table>
+          <thead></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p id="note" hidden></p>
+    </section>
+    <noscript>请启用 JavaScript 后重新打开页面。</noscript>
+  </main>
+</body>
+</html>

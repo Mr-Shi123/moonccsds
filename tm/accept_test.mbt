@@ -2,6 +2,31 @@
 // SPDX-License-Identifier: Apache-2.0
 
 ///|
+test "an open capture accepts every channel and keeps their counts separate" {
+  let acceptor = @tm.FrameAcceptor::all_channels(config=frame_config(21))
+  let receiver = @tm.TmReceiver::new(acceptor~)
+  for scid in [0, 1023, 42] {
+    for vcid in 0..<8 {
+      let wire = frame(scid~, vcid~, master_count=vcid, vc_count=99)
+      let events = receiver.push_frame(wire[:])
+      assert_eq(events.length(), 1)
+      assert_true(events[0] is FrameAccepted(..))
+    }
+  }
+  let stats = receiver.stats()
+  assert_eq(stats.accepted, 24L)
+  assert_eq(stats.master_channels.map(m => m.scid), [0, 42, 1023])
+  let restricted = acceptor.with_master_channel(scid=42, vcids=[1])
+  assert_false(restricted.accepts(42, 7))
+  assert_true(acceptor.accepts(42, 7))
+  assert_false(acceptor.accepts(1024, 1))
+  let invalid = frame(scid=42, vcid=1, master_count=8, vc_count=100, version=1)
+  assert_true(
+    receiver.push_frame(invalid[:])[0] is FrameRejected(reason=BadVersion(..)),
+  )
+}
+
+///|
 test "a frame is handed on only from a spacecraft and a virtual channel management named" {
   let acceptor = known_acceptor()
   assert_eq(acceptor.scids(), [0x123])

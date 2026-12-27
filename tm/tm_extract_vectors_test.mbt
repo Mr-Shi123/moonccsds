@@ -32,7 +32,7 @@ struct TmExtractVector {
 }
 
 ///|
-/// 120 streams that arrive whole and 80 that
+/// 124 streams that arrive whole and 76 that
 /// lose frames on the way, framed in every way the standard allows,
 /// on a frame length of at most 64 octets.
 let tm_extract_vectors : Array[TmExtractVector] = [

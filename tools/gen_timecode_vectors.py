@@ -40,10 +40,9 @@ Run ``moon fmt`` afterwards; the formatter re-wraps long lines.
 """
 
 import datetime
+import json
 import random
 import sys
-
-from spacepackets.ccsds.time.cds import CdsShortTimestamp
 
 CDS_COUNT = 1000
 CUC_COUNT = 500
@@ -61,14 +60,14 @@ TAI_MINUS_UTC_SECONDS = 37
 AGENCY_EPOCH_UNIX_MILLIS = -(7305 * MS_PER_DAY)
 
 
-def fits(value):
-    return I64_MIN <= value <= I64_MAX
+def checked(value):
+    return value if I64_MIN <= value <= I64_MAX else None
 
 
 def option(value):
     """An ``Int64?`` literal: ``Some(..)`` when the value fits, else ``None``."""
-    if fits(value):
-        return f"Some({value}L)"
+    if value is not None:
+        return f"Some({value:d}L)"
     return "None"
 
 
@@ -98,10 +97,12 @@ def cds_cases(rng):
     return cases[:CDS_COUNT]
 
 
-def cds_lines(rng):
+def cds_rows(rng):
+    from spacepackets.ccsds.time.cds import CdsShortTimestamp
+
     unix = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
     one_millisecond = datetime.timedelta(milliseconds=1)
-    lines = []
+    rows = []
     for ccsds_days, ms_of_day in cds_cases(rng):
         stamp = CdsShortTimestamp(ccsds_days=ccsds_days, ms_of_day=ms_of_day)
         octets = stamp.pack()
@@ -114,18 +115,10 @@ def cds_lines(rng):
         date = moment.strftime("%Y-%m-%d")
         clock = moment.strftime("%H:%M:%S.%f")[:12]
         days_of_year = moment.timetuple().tm_yday
-        lines.append(
-            "  ({}, {}, {}, {}L, {}, {}, {}),".format(
-                moonbit_bytes(octets),
-                ccsds_days,
-                ms_of_day,
-                unix_millis,
-                quote(date),
-                quote(clock),
-                days_of_year,
-            )
-        )
-    return lines
+        rows.append([
+            octets.hex(), ccsds_days, ms_of_day, unix_millis, date, clock, days_of_year,
+        ])
+    return rows
 
 
 def cuc_preamble(basic_octets, fractional_octets, agency, mission_bits, split):
@@ -255,8 +248,8 @@ def carries(fraction, multiplier):
     return whole != top_only
 
 
-def cuc_lines(rng):
-    lines = []
+def cuc_rows(rng):
+    rows = []
     for basic_octets, fractional_octets, field, agency, mission, split in cuc_cases(rng):
         basic = int.from_bytes(field[:basic_octets], "big")
         fraction = field[basic_octets:]
@@ -269,21 +262,11 @@ def cuc_lines(rng):
         epoch = AGENCY_EPOCH_UNIX_MILLIS if agency else -CCSDS_EPOCH_UNIX_DAYS * MS_PER_DAY
         unix_millis = millis + epoch - TAI_MINUS_UTC_SECONDS * 1000
         unix_nanos = nanos + (epoch - TAI_MINUS_UTC_SECONDS * 1000) * 10**6
-        lines.append(
-            "  ({}, {}, {}, {}, {}, {}UL, {}, {}, {}, {}),".format(
-                moonbit_bytes(octets),
-                basic_octets,
-                fractional_octets,
-                int(agency),
-                mission,
-                basic,
-                option(millis),
-                option(nanos),
-                option(unix_millis),
-                option(unix_nanos),
-            )
-        )
-    return lines
+        rows.append([
+            octets.hex(), basic_octets, fractional_octets, int(agency), mission, basic,
+            checked(millis), checked(nanos), checked(unix_millis), checked(unix_nanos),
+        ])
+    return rows
 
 
 def bcd(value):
@@ -342,11 +325,11 @@ def ccs_cases(rng):
     return cases[:CCS_COUNT]
 
 
-def ccs_lines(rng):
+def ccs_rows(rng):
     """The ``ccs_vectors`` table. The calendar variation alternates, so that
     both appear with every edge-case date."""
     unix = datetime.datetime(1970, 1, 1)
-    lines = []
+    rows = []
     for index, (moment, resolution, sub) in enumerate(ccs_cases(rng)):
         by_day_of_year = index % 2 == 1
         day_of_year = moment.timetuple().tm_yday
@@ -377,40 +360,53 @@ def ccs_lines(rng):
         unix_millis = seconds * 1000 + int((digits + "000")[:3])
         unix_nanos = seconds * 10**9 + int((digits + "000000000")[:9])
         date = f"{moment.year:04d}-{moment.month:02d}-{moment.day:02d}"
-        lines.append(
-            "  ({}, {}L, {}, {}, {}),".format(
-                moonbit_bytes(octets),
-                unix_millis,
-                option(unix_nanos),
-                quote(date),
-                day_of_year,
+        rows.append([octets.hex(), unix_millis, checked(unix_nanos), date, day_of_year])
+    return rows
+
+
+def vectors():
+    rng = random.Random(SEED)
+    return {"cds": cds_rows(rng), "cuc": cuc_rows(rng), "ccs": ccs_rows(rng)}
+
+
+def moonbit_bytes(wire):
+    return 'b"' + "".join(f"\\x{b:02X}" for b in bytes.fromhex(wire)) + '"'
+
+
+def render(data):
+    return TEMPLATE.format(
+        cds_count=len(data["cds"]),
+        cds_lines="\n".join(
+            "  ({}, {:d}, {:d}, {:d}L, {}, {}, {:d}),".format(
+                moonbit_bytes(wire), days, ms, unix, json.dumps(date), json.dumps(clock), doy,
             )
-        )
-    return lines
-
-
-def moonbit_bytes(data):
-    return 'b"{}"'.format("".join("\\x{:02X}".format(byte) for byte in data))
-
-
-def quote(text):
-    return '"{}"'.format(text)
+            for wire, days, ms, unix, date, clock, doy in data["cds"]
+        ),
+        cuc_count=len(data["cuc"]),
+        cuc_lines="\n".join(
+            "  ({}, {:d}, {:d}, {:d}, {:d}, {:d}UL, {}, {}, {}, {}),".format(
+                moonbit_bytes(wire), basic_size, frac_size, agency, mission, basic,
+                option(ms), option(ns), option(unix_ms), option(unix_ns),
+            )
+            for wire, basic_size, frac_size, agency, mission, basic, ms, ns, unix_ms, unix_ns
+            in data["cuc"]
+        ),
+        ccs_count=len(data["ccs"]),
+        ccs_lines="\n".join(
+            "  ({}, {:d}L, {}, {}, {:d}),".format(
+                moonbit_bytes(wire), ms, option(ns), json.dumps(date), doy,
+            )
+            for wire, ms, ns, date, doy in data["ccs"]
+        ),
+        agency_epoch_unix_millis=AGENCY_EPOCH_UNIX_MILLIS,
+        seed=SEED,
+    )
 
 
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
-    rng = random.Random(SEED)
-    text = TEMPLATE.format(
-        cds_count=CDS_COUNT,
-        cds_lines="\n".join(cds_lines(rng)),
-        cuc_count=CUC_COUNT,
-        cuc_lines="\n".join(cuc_lines(rng)),
-        ccs_count=CCS_COUNT,
-        ccs_lines="\n".join(ccs_lines(rng)),
-        agency_epoch_unix_millis=AGENCY_EPOCH_UNIX_MILLIS,
-        seed=SEED,
-    )
+    text = render(vectors())
     with open(sys.argv[1], "w", encoding="utf-8", newline="\n") as out:
         out.write(text)
 

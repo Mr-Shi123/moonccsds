@@ -16,3 +16,7 @@ keywords = [ "ccsds", "space-packet", "telemetry", "protocol" ]
 preferred_target = "wasm"
 
 description = "CCSDS space packets, TM transfer frames and time codes in pure MoonBit"
+
+import {
+  "moonbitlang/async@0.22.11",
+}

@@ -1,0 +1,9 @@
+import {
+  "Mr-Shi123/moonccsds/deframer",
+  "Mr-Shi123/moonccsds/tm",
+  "moonbitlang/core/encoding/hex",
+}
+
+supported_targets = "js"
+
+pkgtype(kind: "foreign_library")

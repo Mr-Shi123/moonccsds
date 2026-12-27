@@ -415,6 +415,9 @@ fn TmReceiver::channels_of(
 ///|
 /// Where the master channel of spacecraft `scid` is kept.
 fn TmReceiver::master_channel_of(self : TmReceiver, scid : Int32) -> Int32 {
+  if self.master_channels.get(scid) is Some(master) && master.scid == scid {
+    return scid
+  }
   for i in 0..<self.master_channels.length() {
     if self.master_channels[i].scid == scid {
       return i

@@ -47,18 +47,9 @@ Usage:
 Run ``moon fmt`` afterwards; the formatter re-wraps long lines.
 """
 
+import json
 import random
 import sys
-
-import fastcrc
-from spacepackets.ccsds.tm_frame import (
-    MasterChannelId,
-    TransferFrameDataFieldStatus,
-    TransferFrameSecondaryHeader,
-    TmFramePrimaryHeader,
-    TmTransferFrame,
-)
-from spacepackets.exceptions import BytesTooShortError, InvalidCrcCcitt16Error
 
 FRAME_COUNT = 1000
 BAD_CRC_COUNT = 200
@@ -71,23 +62,16 @@ OCF_LENGTH = 4
 FECF_LENGTH = 2
 
 
-def literal(data):
-    """A MoonBit bytes literal."""
-    return 'b"' + "".join(f"\\x{byte:02X}" for byte in data) + '"'
-
-
 def flag(value):
     return str(bool(value)).lower()
-
-
-def wrap(columns):
-    """A tuple of a table, with one column on each line."""
-    return "  (\n" + ",\n".join(f"    {column}" for column in columns) + ",\n  ),"
 
 
 def pack(length, has_fecf, header, secondary, data, ocf):
     """The octets of a frame as the reference implementation packs it, with the
     frame error control field that its own check accepts."""
+    import fastcrc
+    from spacepackets.ccsds.tm_frame import TmTransferFrame
+
     body = None
     if has_fecf:
         # The field is the CRC of the frame without it, which the reference
@@ -141,6 +125,9 @@ def summary(frame):
 def unpack(wire, length, has_fecf):
     """What the reference implementation makes of a frame: its summary, or the
     name of the error."""
+    from spacepackets.ccsds.tm_frame import TmTransferFrame
+    from spacepackets.exceptions import BytesTooShortError, InvalidCrcCcitt16Error
+
     try:
         return "ok " + summary(TmTransferFrame.unpack(wire, length, has_fecf))
     except BytesTooShortError as err:
@@ -155,6 +142,10 @@ def unpack(wire, length, has_fecf):
 
 def header(secondary, ocf=False, version=0):
     """The primary header of spacecraft 0x123, virtual channel 1."""
+    from spacepackets.ccsds.tm_frame import (
+        MasterChannelId, TmFramePrimaryHeader, TransferFrameDataFieldStatus,
+    )
+
     return TmFramePrimaryHeader(
         MasterChannelId(version, 0x123),
         1,
@@ -170,6 +161,11 @@ def random_frame(rng, index):
     (frame, frame length, frame error control field). The first eight have
     every combination of the three optional fields and the last is the
     longest frame there is."""
+    from spacepackets.ccsds.tm_frame import (
+        MasterChannelId, TmFramePrimaryHeader, TransferFrameDataFieldStatus,
+        TransferFrameSecondaryHeader,
+    )
+
     if index < 8:
         secondary, ocf, fecf = bool(index & 1), bool(index & 2), bool(index & 4)
     else:
@@ -221,20 +217,20 @@ def random_frame(rng, index):
     return wire, length, fecf
 
 
-def frame_lines(rng):
-    lines = []
+def frame_rows(rng):
+    rows = []
     for index in range(FRAME_COUNT):
         wire, length, fecf = random_frame(rng, index)
         got = unpack(wire, length, fecf)
         # The reference implementation takes every one of these frames.
         assert got.startswith("ok "), got
-        lines.append(wrap([literal(wire), length, flag(fecf), f'"{got[3:]}"']))
-    return lines
+        rows.append([wire.hex(), length, fecf, got[3:]])
+    return rows
 
 
-def bad_crc_lines(rng):
-    lines = []
-    while len(lines) < BAD_CRC_COUNT:
+def bad_crc_rows(rng):
+    rows = []
+    while len(rows) < BAD_CRC_COUNT:
         wire, length, fecf = random_frame(rng, rng.randrange(FRAME_COUNT))
         if not fecf:
             continue
@@ -243,15 +239,17 @@ def bad_crc_lines(rng):
         for bit in bits:
             broken[bit // 8] ^= 1 << (bit % 8)
         assert unpack(bytes(broken), length, True) == "InvalidCrcCcitt16Error"
-        lines.append(wrap([literal(broken), length]))
-    return lines
+        rows.append([broken.hex(), length])
+    return rows
 
 
-def truncated_lines(rng):
+def truncated_rows(rng):
     """Every prefix of four frames of a channel with a frame error control
     field: one without a secondary header, one with a secondary header and an
     operational control field, one with the longest secondary header there
     is, and one of 200 octets."""
+    from spacepackets.ccsds.tm_frame import TransferFrameSecondaryHeader
+
     bases = [
         pack(11, True, header(False), None, rng.randbytes(3), None),
         pack(
@@ -279,16 +277,18 @@ def truncated_lines(rng):
             None,
         ),
     ]
-    lines = []
+    rows = []
     for base in bases:
         for available in range(len(base)):
             got = unpack(base[:available], len(base), True)
             assert got.startswith(("BytesTooShortError", "IndexError")), got
-            lines.append(wrap([literal(base[:available]), len(base), available]))
-    return lines
+            rows.append([base[:available].hex(), len(base), available])
+    return rows
 
 
-def divergent_lines(rng):
+def divergent_rows(rng):
+    from spacepackets.ccsds.tm_frame import TransferFrameSecondaryHeader
+
     cases = []
 
     def add(length, fecf, head, secondary, data, ocf, error, reference="ok "):
@@ -384,7 +384,7 @@ def divergent_lines(rng):
             )
         )
     return [
-        wrap([literal(wire), length, flag(fecf), f'"{got}"', f'"{error}"'])
+        [wire.hex(), length, fecf, got, error]
         for wire, length, fecf, got, error in cases
     ]
 
@@ -448,33 +448,47 @@ let tm_divergent_vectors : Array[(Bytes, Int32, Bool, String, String)] = [
 """
 
 
+def vectors():
+    rng = random.Random(SEED)
+    return {
+        "frames": frame_rows(rng),
+        "bad_crc": bad_crc_rows(rng),
+        "truncated": truncated_rows(rng),
+        "divergent": divergent_rows(rng),
+    }
+
+
+def lines(rows):
+    for wire, *fields in rows:
+        literal = 'b"' + "".join(f"\\x{b:02X}" for b in bytes.fromhex(wire)) + '"'
+        columns = [literal, *(json.dumps(value) for value in fields)]
+        yield "  (\n    " + ",\n    ".join(columns) + ",\n  ),"
+
+
+def render(data):
+    return TEMPLATE.format(
+        seed=SEED,
+        count=len(data["frames"]),
+        bad_crc_count=len(data["bad_crc"]),
+        **{name: "\n".join(lines(rows)) for name, rows in data.items()},
+    )
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
-    rng = random.Random(SEED)
-    frames = frame_lines(rng)
-    bad_crc = bad_crc_lines(rng)
-    truncated = truncated_lines(rng)
-    divergent = divergent_lines(rng)
-    text = TEMPLATE.format(
-        seed=SEED,
-        count=FRAME_COUNT,
-        frames="\n".join(frames),
-        bad_crc_count=BAD_CRC_COUNT,
-        bad_crc="\n".join(bad_crc),
-        truncated="\n".join(truncated),
-        divergent="\n".join(divergent),
-    )
+    data = vectors()
+    text = render(data)
     with open(sys.argv[1], "w", encoding="utf-8", newline="\n") as out:
         out.write(text)
     print(
-        len(frames),
+        len(data["frames"]),
         "frames,",
-        len(bad_crc),
+        len(data["bad_crc"]),
         "with a flipped bit,",
-        len(truncated),
+        len(data["truncated"]),
         "truncated,",
-        len(divergent),
+        len(data["divergent"]),
         "on which the implementations diverge",
     )
 

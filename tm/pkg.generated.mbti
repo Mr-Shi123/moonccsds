@@ -122,6 +122,7 @@ pub struct FrameAcceptor {
 }
 pub fn FrameAcceptor::accept(Self, BytesView, offset? : Int32) -> TmFrame raise TmFrameError
 pub fn FrameAcceptor::accepts(Self, Int32, Int32) -> Bool
+pub fn FrameAcceptor::all_channels(config~ : TmFrameConfig) -> Self
 pub fn FrameAcceptor::config_for(Self, Int32) -> TmFrameConfig?
 pub fn FrameAcceptor::knows_scid(Self, Int32) -> Bool
 pub fn FrameAcceptor::new(config~ : TmFrameConfig) -> Self

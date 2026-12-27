@@ -1,0 +1,17 @@
+import {
+  "Mr-Shi123/moonccsds/deframer",
+  "Mr-Shi123/moonccsds/packet",
+  "Mr-Shi123/moonccsds/timecode",
+  "Mr-Shi123/moonccsds/tm",
+  "moonbitlang/core/argparse",
+  "moonbitlang/core/encoding/hex",
+  "moonbitlang/core/env",
+  "moonbitlang/core/string",
+  "moonbitlang/async/fs",
+  "moonbitlang/async/io",
+  "moonbitlang/async/stdio",
+}
+
+supported_targets = "+native"
+
+pkgtype(kind: "executable")

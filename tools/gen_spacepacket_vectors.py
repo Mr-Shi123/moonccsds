@@ -14,13 +14,6 @@ Run ``moon fmt`` afterwards; the formatter re-wraps long lines.
 import random
 import sys
 
-from spacepackets.ccsds.spacepacket import (
-    PacketType,
-    SequenceFlags,
-    SpacePacket,
-    SpacePacketHeader,
-)
-
 HEADER_COUNT = 1000
 PACKET_COUNT = 200
 SEED = 20261219
@@ -32,6 +25,8 @@ MAX_DATA_LEN = 0xFFFF
 
 def random_header_fields(rng):
     """Header fields drawn uniformly from their full bit widths."""
+    from spacepackets.ccsds.spacepacket import PacketType, SequenceFlags
+
     return {
         "ccsds_version": rng.randint(0, MAX_VERSION),
         "packet_type": PacketType(rng.randint(0, 1)),
@@ -45,6 +40,8 @@ def random_header_fields(rng):
 
 def header_cases(rng):
     """Edge cases first, then random headers."""
+    from spacepackets.ccsds.spacepacket import PacketType, SequenceFlags
+
     cases = [
         # Every field at its smallest value.
         dict(
@@ -77,8 +74,10 @@ def header_cases(rng):
     return cases[:HEADER_COUNT]
 
 
-def header_lines(rng):
-    lines = []
+def header_rows(rng):
+    from spacepackets.ccsds.spacepacket import SpacePacketHeader
+
+    rows = []
     for case in header_cases(rng):
         header = SpacePacketHeader(
             packet_type=case["packet_type"],
@@ -89,19 +88,8 @@ def header_lines(rng):
             seq_flags=case["seq_flags"],
             ccsds_version=case["ccsds_version"],
         )
-        lines.append(
-            "  ({}, {}, {}, {}, {}, {}, {}, {}),".format(
-                moonbit_bytes(header.pack()),
-                case["ccsds_version"],
-                int(case["packet_type"]),
-                int(case["sec_header_flag"]),
-                case["apid"],
-                int(case["seq_flags"]),
-                case["seq_count"],
-                case["data_len"],
-            )
-        )
-    return lines
+        rows.append(row(header.pack(), case, case["data_len"]))
+    return rows
 
 
 def packet_cases(rng):
@@ -123,8 +111,10 @@ def packet_cases(rng):
     return cases
 
 
-def packet_lines(rng):
-    lines = []
+def packet_rows(rng):
+    from spacepackets.ccsds.spacepacket import SpacePacket, SpacePacketHeader
+
+    rows = []
     for fields, secondary, user in packet_cases(rng):
         data_len = len(secondary) + len(user) - 1
         header = SpacePacketHeader(
@@ -140,36 +130,41 @@ def packet_lines(rng):
             header, secondary or None, user or None
         ).pack()
         assert len(packet) == data_len + 7
-        lines.append(
-            "  ({}, {}, {}, {}, {}, {}, {}, {}),".format(
-                moonbit_bytes(packet),
-                fields["ccsds_version"],
-                int(fields["packet_type"]),
-                int(fields["sec_header_flag"]),
-                fields["apid"],
-                int(fields["seq_flags"]),
-                fields["seq_count"],
-                len(secondary),
-            )
-        )
-    return lines
+        rows.append(row(packet, fields, len(secondary)))
+    return rows
 
 
-def moonbit_bytes(data):
-    return 'b"{}"'.format("".join("\\x{:02X}".format(byte) for byte in data))
+def row(octets, fields, length):
+    return [
+        octets.hex(), fields["ccsds_version"], int(fields["packet_type"]),
+        int(fields["sec_header_flag"]), fields["apid"], int(fields["seq_flags"]),
+        fields["seq_count"], length,
+    ]
+
+
+def vectors():
+    rng = random.Random(SEED)
+    return {"headers": header_rows(rng), "packets": packet_rows(rng)}
+
+
+def lines(rows):
+    for wire, *fields in rows:
+        octets = "".join(f"\\x{b:02X}" for b in bytes.fromhex(wire))
+        yield '  (b"{}", {}),'.format(octets, ", ".join(f"{n:d}" for n in fields))
+
+
+def render(data):
+    return TEMPLATE.format(
+        header_lines="\n".join(lines(data["headers"])),
+        packet_lines="\n".join(lines(data["packets"])),
+        seed=SEED,
+    )
 
 
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
-    rng = random.Random(SEED)
-    text = TEMPLATE.format(
-        header_count=HEADER_COUNT,
-        header_lines="\n".join(header_lines(rng)),
-        packet_count=PACKET_COUNT,
-        packet_lines="\n".join(packet_lines(rng)),
-        seed=SEED,
-    )
+    text = render(vectors())
     with open(sys.argv[1], "w", encoding="utf-8", newline="\n") as out:
         out.write(text)
 

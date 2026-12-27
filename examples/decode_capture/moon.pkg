@@ -1,0 +1,10 @@
+import {
+  "Mr-Shi123/moonccsds/deframer",
+  "Mr-Shi123/moonccsds/examples/sample",
+  "Mr-Shi123/moonccsds/timecode",
+  "moonbitlang/async/fs",
+}
+
+supported_targets = "+native"
+
+pkgtype(kind: "executable")
