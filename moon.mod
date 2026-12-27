@@ -3,7 +3,7 @@
 
 name = "Mr-Shi123/moonccsds"
 
-version = "0.3.0"
+version = "1.0.0"
 
 readme = "README.md"
 
