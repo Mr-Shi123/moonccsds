@@ -1,0 +1,90 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "Mr-Shi123/moonccsds/deframer"
+
+import {
+  "Mr-Shi123/moonccsds/tm",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn derandomize(BytesView) -> Bytes
+
+pub let sync_marker : Bytes
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub suberror DeframerError {
+  InvalidChannel(reason~ : @tm.TmFrameError)
+  InvalidConfirmation(count~ : Int32)
+  BufferTooSmall(needed~ : Int64, limit~ : Int32)
+  ChannelMismatch(frame_length~ : Int32, has_fecf~ : Bool)
+}
+pub fn DeframerError::to_string(Self) -> String
+pub impl Show for DeframerError
+
+// Types and methods
+pub struct Deframer {
+  config : DeframerConfig
+  // private fields
+}
+pub fn Deframer::buffered_bytes(Self) -> Int32
+pub fn Deframer::finish(Self) -> Array[DeframerEvent]
+pub fn Deframer::new(DeframerConfig, derandomize? : Bool) -> Self raise DeframerError
+pub fn Deframer::push(Self, BytesView) -> Array[DeframerEvent]
+pub fn Deframer::reset(Self) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DeframerConfig {
+  frame_length : Int32
+  has_fecf : Bool
+  mode : DeframerMode
+  confirm_frames : Int32
+  max_buffer : Int32
+}
+pub fn DeframerConfig::new(frame_length~ : Int32, has_fecf? : Bool, mode? : DeframerMode, confirm_frames? : Int32, max_buffer? : Int32) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum DeframerEvent {
+  SyncAcquired
+  BitAlignment(shift~ : Int32)
+  SyncLost(reason~ : SyncLossReason)
+  Resumed(skipped_bytes~ : Int64, estimated_lost_frames~ : Int32?)
+  BadCrc(offset~ : Int64)
+  Frame(offset~ : Int64, bytes~ : Bytes)
+  Truncated(offset~ : Int64, received~ : Int32, needed~ : Int32)
+}
+pub fn DeframerEvent::to_string(Self) -> String
+pub impl Show for DeframerEvent
+
+#derive(Eq, @debug.Debug)
+pub(all) enum DeframerMode {
+  Asm
+  Raw
+  BitAsm
+}
+
+pub(all) enum PipelineEvent {
+  Deframing(event~ : DeframerEvent)
+  Reception(offset~ : Int64?, event~ : @tm.TmEvent)
+}
+pub fn PipelineEvent::to_string(Self) -> String
+pub impl Show for PipelineEvent
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SyncLossReason {
+  MissingAsm
+  CrcMismatch
+}
+
+pub struct TmPipeline {
+  receiver : @tm.TmReceiver
+  // private fields
+}
+pub fn TmPipeline::finish(Self) -> Array[PipelineEvent]
+pub fn TmPipeline::new(config~ : DeframerConfig, receiver~ : @tm.TmReceiver, derandomize? : Bool) -> Self raise DeframerError
+pub fn TmPipeline::push(Self, BytesView) -> Array[PipelineEvent]
+pub fn TmPipeline::reset(Self) -> Unit
+
+// Type aliases
+
+// Traits
