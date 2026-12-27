@@ -4,7 +4,7 @@
 
 CCSDS space packets, TM transfer frames and on-board time codes in pure MoonBit: synchronize a raw byte stream, decode the telemetry frames and extract the space packets they carry. The core is pure computation with no file or network I/O and no third-party dependencies, and builds and tests on the native, wasm, wasm-gc and js backends.
 
-> **Status: under development.** CRC-16/CCSDS, space packets, sequence count tracking, segment reassembly and routing of packets, the CUC, CDS and CCS time codes, the structure and parsing of TM transfer frames, frame acceptance, frame count tracking and the receiver, and packet extraction from TM frames and framing are complete and cross-checked against a reference implementation, an independent calculation or a second implementation; the parts marked "planned" below are not usable yet. Everything implemented is on the `main` branch of the repository; version 0.2.1 on mooncakes holds everything implemented above.
+> **Under development.** Version 0.3.0 adds the `deframer` package. You can synchronize TM frames from a noisy capture, extract space packets per virtual channel and decode mission-specific time fields with `timecode`. The command-line tool is still planned.
 
 ## Feature status
 
@@ -17,7 +17,7 @@ CCSDS space packets, TM transfer frames and on-board time codes in pure MoonBit:
 | TM transfer frames: header, managed parameters, frame parsing and building, OID pseudo-random sequence | CCSDS 132.0-B-3 §4.1, §5.1–§5.3, Annex D | Implemented |
 | TM frame acceptance, frame count tracking, virtual channel demultiplexing, receiver and statistics | CCSDS 132.0-B-3 §4.3, §5 | Implemented |
 | Packet extraction from TM frames, extraction in the receiver, and framing | CCSDS 132.0-B-3 §4.2, §4.3.2 | Implemented |
-| Byte-stream frame synchronization (ASM `1ACFFC1D`) | CCSDS 132.0-B-3, 131.0-B | Planned |
+| Stream synchronization and deframing, raw frames, bit search, short-sequence derandomization and receiver pipeline | CCSDS 132.0-B-3 §4.1.1.2, 131.0-B-5 §§9–10 | Implemented |
 | Command-line tool | — | Planned |
 
 ## Installation
@@ -666,6 +666,80 @@ packet of 7 octets, apid 69
 
 `TmFramer::new` checks everything against `config`: when `secondary_header` and `ocf` are not empty every frame carries them, and what the managed parameters of the virtual channel ask for has to be passed; `fill` is the octet the idle packets hold that fill out the last frame; `frame_count` and `master_count` are the two frame counts of the first frame, and each frame adds one, modulo 256. When the frames of one master channel come from several framers, each call gives the master channel frame count in `master_count`. `push_packet` takes only the packets `parse_packet` takes and raises `PacketError` otherwise; `idle_frame()` gives a frame that holds idle data only at any time, and leaves the frame in progress alone.
 
+### Stream synchronization, deframing and the receiver pipeline
+
+Import the packages you need in `moon.pkg`. The first example only needs `deframer`.
+
+```
+import {
+  "Mr-Shi123/moonccsds/deframer",
+  "Mr-Shi123/moonccsds/tm",
+  "Mr-Shi123/moonccsds/packet",
+}
+```
+
+By default, `Deframer` searches for the attached sync marker (ASM) `1A CF FC 1D` and checks the FECF of each frame. The `frame_length` includes the FECF and excludes the ASM. This capture starts with two noise octets, and the first chunk ends halfway through the marker.
+
+```moonbit
+let config = @deframer.DeframerConfig::new(frame_length=12)
+let stream = @deframer.Deframer::new(config)
+let frame = b"\x12\x32\xfe\x01\x1f\xfe\xff\xff\xff\xff\x44\x0b"
+let capture = b"xx" + @deframer.sync_marker + frame
+assert_eq(stream.push(capture[:4]), [])
+assert_eq(stream.push(capture[4:]), [
+  SyncAcquired,
+  Frame(offset=6L, bytes=frame),
+])
+assert_eq(stream.finish(), [])
+```
+
+Pass chunks of any size to `push`. The `offset` in `Frame` and `BadCrc` counts octets from zero to the start of the frame in the original input. On first lock, `SyncAcquired` precedes all the frames used to confirm it. Subsequent frames arrive immediately. Failed checks produce `BadCrc`. A missing ASM at an expected boundary or a failed CRC takes the stream out of lock, producing one `SyncLost`. The search considers possible markers inside a failed candidate.
+
+On recovery, `Resumed` reports whole octets skipped and estimates frames lost from the master channel frame count. An advance of 1–128 steps modulo 256 on the same master channel gives an estimate. Other cases give `None`. A long gap can look like a counter reset. Call `finish()` at end of input. An incomplete frame or unconfirmed run produces `Truncated`, with offset and lengths measured from the first ASM in the run.
+
+| Setting | Effect |
+| --- | --- |
+| `has_fecf=false` | The frame has no checksum. Consider `confirm_frames=2` or higher to reduce false locks. |
+| `confirm_frames` | Consecutive complete frames needed to acquire or regain lock. Defaults to 1. |
+| `max_buffer` | Defaults to 1 MiB. Allow at least one confirmation run including markers, plus one octet for bit search. While looking for a byte-aligned marker, only a possible prefix of up to three octets is retained. |
+| `mode=Raw` | Split back-to-back frames starting at offset 0 without markers. Bad frames are skipped whole. Inserted or missing bytes cannot be corrected. |
+| `mode=BitAsm` | Search bit by bit, MSB first. After acquisition or recovery, `BitAlignment` gives the bit index (0–7) in the first octet of the frame. |
+| `derandomize=true` | Pass to `Deframer::new` or `TmPipeline::new` to remove the legacy short sequence from [131.0-B-5 §10.4.2](https://ccsds.org/Pubs/131x0b5.pdf#page=71) before checking the CRC. The sequence restarts each frame and repeats after 255 bits, realigning after 255 octets. Off by default. |
+
+To get packets directly, give `TmPipeline` a `TmReceiver` configured for your channels. The 14-octet packet below fills one data field exactly.
+
+```moonbit
+let channel = @tm.TmPhysicalChannel::new(frame_length=22)
+let config = @tm.TmFrameConfig::new(channel~)
+let acceptor = @tm.FrameAcceptor::new(config~).with_master_channel(
+  scid=9, vcids=[0],
+)
+let pipe = @deframer.TmPipeline::new(
+  config=@deframer.DeframerConfig::new(frame_length=22),
+  receiver=@tm.TmReceiver::new(acceptor~).with_extraction(),
+)
+let sender = @tm.TmFramer::new(config~, scid=9, vcid=0)
+let packet = @packet.build_packet(
+  header=@packet.PacketPrimaryHeader::new(apid=42),
+  user_data=b"12345678",
+)
+let wire = @deframer.sync_marker + sender.push_packet(packet[:])[0]
+for event in pipe.push(wire[:]) + pipe.finish() {
+  match event {
+    Reception(offset=Some(pos), event=Extraction(event=Packet(packet=p), ..)) =>
+      println("frame at \{pos}, APID \{p.header.apid}, \{p.to_bytes().length()} octets")
+    _ => ()
+  }
+}
+```
+
+```text
+frame at 4, APID 42, 14 octets
+```
+
+`Deframing` carries synchronization and CRC reports. `Reception` carries acceptance, count and extraction events. The offset of a packet refers to the frame that completed it. Events from flushing partial packets at the end have offset `None`. Only frames passed to the receiver count towards `pipe.receiver.stats()`. Count `BadCrc` separately for candidates that failed earlier. Call `pipe.reset()` before the next independent capture.
+
+
 ### CRC-16/CCSDS
 
 ```json
@@ -712,7 +786,9 @@ time stamp      CUC 1958-01-01T03:25:45.500 TAI
 moon test --target all
 ```
 
-262 tests pass on all four backends. The code is cross-checked against the Python reference implementation [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0: decoding and encoding of 1,000 space packet headers, parsing and rebuilding of 200 complete packets, and the output of the sequence counter over 100 runs (3,911 counts) all agree; so do the parsing and conversions of 1,000 CDS time codes (seven-octet form), and of 1,000 CDS time codes built by this library, which the reference implementation reads back to the same day and milliseconds of day. The reference implementation subtracts the time of day from the start of the day for dates before 1970, so the differential vectors stay on or after 1970-01-01 and earlier times are covered by hand-computed vectors. It supports neither CUC nor CCS: the conversions of 500 CUC time codes (covering all 77 layouts) are compared with a second, independent calculation in Python integers, and 500 CCS time codes (both calendar variations, all seven resolutions, years 1 to 9999) with the calendar of Python's `datetime`. The parsing of TM transfer frames agrees with the reference implementation's `TmTransferFrame` on 1,000 frames: every field of the primary header, and the position and length of the secondary header, the data field, the OCF and the FECF. Of 200 of those frames with one to three bits flipped at random, both refuse every one, as they do every one of 305 truncated prefixes. In the other direction, the reference implementation reads 300 frames built by this library to the same fields and packs them back to the same octets. It is looser than the standard in a few places: it ignores the transfer frame version number and the reserved bits, accepts a secondary header of another version or with a length field of 0, does not check that there is a data field, and accepts a truncated frame on a channel without an FECF. This library refuses such frames as the standard asks; 20 of them are kept as vectors of the disagreement. There is also a property test: a random payload is cut into 1 to 12 segments, each sent as a real packet and parsed again, and put back together; 1,000 rounds all return the original payload. Random octets either fail to parse or encode back to the same bytes, 20,000 rounds each for CUC, CDS and CCS. 20,000 random octet strings are parsed as TM frames as well: every accessor of a frame that parses gives the octets its layout names, and one bit flipped at random makes the FECF check fail. The order in which the acceptor refuses a frame is checked clause by clause against the standard; the frame count tracker is compared, on 300 random streams of counts, with a second judge written from lists alone; and in 200 streams of frames with losses, the frames the receiver reports lost on each channel add up to the frames that were dropped. These comparisons also brought to light a defect the frame count tracker and the packet sequence tracker shared: after they took the sender for restarted, they forgot every count received before, and a repeated frame that followed was reported as late. Both are fixed, each with a regression test. Packet extraction and framing have 58 hand-worked scenarios (27 for the extractor, 18 for the framer, 13 for extraction in the receiver) and 4 property tests: of 1,000 random streams the `TmFramer` builds, with more than ten thousand packets, the `PacketExtractor` takes back every packet byte for byte; in 700 random streams with frames lost, the packets that come back are exactly those that lie in no lost frame; 20,000 pushes of random data fields and random octets never go wrong. Extraction and framing also have a second implementation, `tools/tmref.py`, written from 132.0-B-3 with the Python standard library only and in another way: the octets of a stream are one array with the positions where packets begin marked, and a frame is a window sliding over it. Of the 200 streams it frames (120 that arrive whole, 80 that lose frames), the extractor and the receiver of this package take back the packets its own extractor takes back, byte for byte; and of 590 streams the framer of this package builds (442 frames lost), its extractor takes back the packets the loss model says. These tests brought to light seven defects of the extractor, all fixed, each with a test: a packet waiting for the frames to come was taken for complete; a frame holding idle data only was not passed over while a packet was in progress; idle packets within a frame were missing from the statistics; packets taken out were parsed with the default packet options, so a valid version number other than 0 would abort; when the first header pointer did not agree with the length of the packet in progress, the octets just added were counted as received; a first header pointer equal to the length of the data field was taken for wrong in every case; and a packet header that arrived in three pieces was taken for inconsistent. `TmFramer::finish` used to leave an idle packet cut short in the middle; it now leaves the whole packets it can to the frame after. The vectors come from the scripts in `tools/` with a fixed random seed, so they regenerate identically.
+293 tests pass on all four backends. The deframer tests check all events against sender records for 144 captures and 32 overlapping false markers, both in one piece and in chunks of 1, 2, 3, 7 and 1,000 octets. Additional tests cover 2,000 random inputs, all eight bit alignments and interleaved virtual channels. A stream from the independent framer in `tools/tmref.py` checks packet extraction across frame boundaries and a marker inside a payload.
+
+The code is cross-checked against the Python reference implementation [spacepackets](https://pypi.org/project/spacepackets/) 0.32.0: decoding and encoding of 1,000 space packet headers, parsing and rebuilding of 200 complete packets, and the output of the sequence counter over 100 runs (3,911 counts) all agree; so do the parsing and conversions of 1,000 CDS time codes (seven-octet form), and of 1,000 CDS time codes built by this library, which the reference implementation reads back to the same day and milliseconds of day. The reference implementation subtracts the time of day from the start of the day for dates before 1970, so the differential vectors stay on or after 1970-01-01 and earlier times are covered by hand-computed vectors. It supports neither CUC nor CCS: the conversions of 500 CUC time codes (covering all 77 layouts) are compared with a second, independent calculation in Python integers, and 500 CCS time codes (both calendar variations, all seven resolutions, years 1 to 9999) with the calendar of Python's `datetime`. The parsing of TM transfer frames agrees with the reference implementation's `TmTransferFrame` on 1,000 frames: every field of the primary header, and the position and length of the secondary header, the data field, the OCF and the FECF. Of 200 of those frames with one to three bits flipped at random, both refuse every one, as they do every one of 305 truncated prefixes. In the other direction, the reference implementation reads 300 frames built by this library to the same fields and packs them back to the same octets. It is looser than the standard in a few places: it ignores the transfer frame version number and the reserved bits, accepts a secondary header of another version or with a length field of 0, does not check that there is a data field, and accepts a truncated frame on a channel without an FECF. This library refuses such frames as the standard asks; 20 of them are kept as vectors of the disagreement. There is also a property test: a random payload is cut into 1 to 12 segments, each sent as a real packet and parsed again, and put back together; 1,000 rounds all return the original payload. Random octets either fail to parse or encode back to the same bytes, 20,000 rounds each for CUC, CDS and CCS. 20,000 random octet strings are parsed as TM frames as well: every accessor of a frame that parses gives the octets its layout names, and one bit flipped at random makes the FECF check fail. The order in which the acceptor refuses a frame is checked clause by clause against the standard; the frame count tracker is compared, on 300 random streams of counts, with a second judge written from lists alone; and in 200 streams of frames with losses, the frames the receiver reports lost on each channel add up to the frames that were dropped. These comparisons also brought to light a defect the frame count tracker and the packet sequence tracker shared: after they took the sender for restarted, they forgot every count received before, and a repeated frame that followed was reported as late. Both are fixed, each with a regression test. Packet extraction and framing have 58 hand-worked scenarios (27 for the extractor, 18 for the framer, 13 for extraction in the receiver) and 4 property tests: of 1,000 random streams the `TmFramer` builds, with more than ten thousand packets, the `PacketExtractor` takes back every packet byte for byte; in 700 random streams with frames lost, the packets that come back are exactly those that lie in no lost frame; 20,000 pushes of random data fields and random octets never go wrong. Extraction and framing also have a second implementation, `tools/tmref.py`, written from 132.0-B-3 with the Python standard library only and in another way: the octets of a stream are one array with the positions where packets begin marked, and a frame is a window sliding over it. Of the 200 streams it frames (120 that arrive whole, 80 that lose frames), the extractor and the receiver of this package take back the packets its own extractor takes back, byte for byte; and of 590 streams the framer of this package builds (442 frames lost), its extractor takes back the packets the loss model says. These tests brought to light seven defects of the extractor, all fixed, each with a test: a packet waiting for the frames to come was taken for complete; a frame holding idle data only was not passed over while a packet was in progress; idle packets within a frame were missing from the statistics; packets taken out were parsed with the default packet options, so a valid version number other than 0 would abort; when the first header pointer did not agree with the length of the packet in progress, the octets just added were counted as received; a first header pointer equal to the length of the data field was taken for wrong in every case; and a packet header that arrived in three pieces was taken for inconsistent. `TmFramer::finish` used to leave an idle packet cut short in the middle; it now leaves the whole packets it can to the frame after. The vectors come from the scripts in `tools/` with a fixed random seed, so they regenerate identically.
 
 ## Development
 
@@ -725,4 +801,4 @@ moon test --target all --deny-warn
 
 ## License and specifications
 
-Apache-2.0. This is an independent implementation based on CCSDS Blue Books 133.0-B-2 (Space Packet Protocol), 132.0-B-3 (TM Space Data Link Protocol) and 301.0-B-4 (Time Code Formats); the repository contains no text of the standards. The Blue Books can be downloaded free of charge from [the CCSDS web site](https://public.ccsds.org/publications/).
+Apache-2.0. This is an independent implementation based on CCSDS Blue Books 133.0-B-2 (Space Packet Protocol), 132.0-B-3 (TM Space Data Link Protocol), 301.0-B-4 (Time Code Formats) and [131.0-B-5 (TM Synchronization and Channel Coding)](https://ccsds.org/Pubs/131x0b5.pdf). Synchronization covers the 32-bit ASM and optional short-sequence derandomization. Channel decoding is outside the scope of this library. The repository contains no text of the standards. The Blue Books can be downloaded free of charge from [the CCSDS web site](https://public.ccsds.org/publications/).
